@@ -77,7 +77,7 @@
     "AstrBot/data/plugins/astrbot_plugin_proactive_agent/live_journal.py": "25a26d25af8de041eb28b56bed9558f59446b8b3dbda895d05c7ae151b43b5ca",
     "AstrBot/data/plugins/astrbot_plugin_proactive_agent/local_recall.py": "5d8bb2e0b2db168276f19a3c60de201dc306bbd839573228e3faa6c9102ff045",
     "AstrBot/data/plugins/astrbot_plugin_proactive_agent/long_memory_store.py": "6a47c076e98127b843a721c4c3dbb1d51172aae5fe5255ee056aa81439b6d733",
-    "AstrBot/data/plugins/astrbot_plugin_proactive_agent/main.py": "f0d4bf8464331afcb4dd795dd4eca333179eb71f70ee3a357b8105eb02e1f5f6",
+    "AstrBot/data/plugins/astrbot_plugin_proactive_agent/main.py": "4023e75a7bc16b78d71d498f0a5c3c29607ce3cedb29dab8316bb8f7bee2f373",
     "AstrBot/data/plugins/astrbot_plugin_proactive_agent/media_approval.py": "b47fba77b487cf374089752572eb0ead8171e7170f86677b7be597480c1c063f",
     "AstrBot/data/plugins/astrbot_plugin_proactive_agent/memewiki_engine.py": "2623e04dcb80d1a0dce7eb4d46f3ac1666e6bcf74fa0f4aa67321e7c19e4fa51",
     "AstrBot/data/plugins/astrbot_plugin_proactive_agent/MEMEWIKI_LICENSE.md": "093de8c7a7906c93840eb3c97b244297cce942477542cbe4be064081f30b3f65",

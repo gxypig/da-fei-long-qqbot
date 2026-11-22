@@ -1,0 +1,510 @@
+diff --git a/core/plugin_lifecycle.py b/core/plugin_lifecycle.py
+--- a/core/plugin_lifecycle.py
++++ b/core/plugin_lifecycle.py
+@@ -114,25 +114,28 @@
+                 build_web_definition_service,
+             )
+ 
++            from .project_glossary import ProjectGlossary
++            p.project_glossary = ProjectGlossary(context)
+             p.jargon_query_service = JargonQueryService(
+-                db_manager=p.db_manager, cache_ttl=60
++                db_manager=p.db_manager, cache_ttl=60, glossary=p.project_glossary
+             )
+             logger.info("黑话查询服务已初始化（带60秒缓存）")
+ 
+             llm_adapter = p.service_factory.create_framework_llm_adapter()
+             p.jargon_web_definition_service = build_web_definition_service(
+                 llm_adapter=llm_adapter,
+-                astrbot_config=getattr(p, "config", None),
++                astrbot_config=context.get_config(),
+                 plugin_config=plugin_config,
+             )
+             if p.jargon_web_definition_service is not None:
+                 logger.info("黑话联网释义补充已启用（跟随 AstrBot 联网搜索配置）")
+ 
++            p.project_glossary.web = p.jargon_web_definition_service
+             p.jargon_miner_manager = JargonMinerManager(
+                 llm_adapter=llm_adapter,
+                 db_manager=p.db_manager,
+                 config=plugin_config,
+-                web_definition_service=p.jargon_web_definition_service,
++                web_definition_service=p.project_glossary,
+                 # 惰性取 background_tasks：此时 _setup_internal_components 尚未执行
+                 task_tracker=lambda: getattr(p, "background_tasks", None),
+             )
+diff --git a/core/project_glossary.py b/core/project_glossary.py
+new file mode 100644
+--- /dev/null
++++ b/core/project_glossary.py
+@@ -0,0 +1,89 @@
++"""Read-only access to the active 大肥龙 meme dictionary, resolved after each reload."""
++import asyncio
++import unicodedata
++
++
++def fold(value):
++    return unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
++
++
++class ProjectGlossary:
++    def __init__(self, context):
++        self.context = context
++        self.web = None
++        self._revision = None
++        self._catalog = ()
++        self._lock = asyncio.Lock()
++
++    def _memory(self):
++        lookup = getattr(self.context, "get_registered_star", None)
++        meta = lookup("astrbot_plugin_proactive_agent") if callable(lookup) else None
++        plugin = getattr(meta, "star_cls", None) if getattr(meta, "activated", False) else None
++        return getattr(plugin, "_memory", None)
++
++    def exact(self, term):
++        memory = self._memory()
++        if memory is None or not term:
++            return None
++        local = memory.entries.get(term.strip().casefold())
++        if local and local.get("provenance") == "custom":
++            return local
++        wiki = memory.wiki
++        primary = wiki.exact(term) if wiki else None
++        if primary:
++            return primary
++        if local and memory.fresh(local):
++            return local
++        return None
++
++    @staticmethod
++    def _build_catalog(public, overlays):
++        rows = dict(public)
++        for row in overlays:
++            key = fold(row.get("phrase"))
++            if key and (key not in rows or row.get("provenance") == "custom"):
++                rows[key] = row
++        index = []
++        for key, row in sorted(rows.items()):
++            aliases = row.get("aliases") or []
++            text = fold(" ".join([key, str(row.get("meaning") or ""),
++                                  str(row.get("usage") or ""), *map(str, aliases)]))
++            index.append((key, text, row))
++        return index
++
++    async def page(self, keyword, page, size=20):
++        memory = self._memory()
++        if memory is None:
++            self._revision, self._catalog = None, ()
++            return {"available": False, "total": 0, "rows": [], "page": 1}
++        async with self._lock:
++            wiki = memory.wiki
++            public = wiki.local_entries if wiki else {}
++            revision = (id(memory), id(public) if wiki else 0, memory._index_generation)
++            if revision != self._revision:
++                catalog = await asyncio.to_thread(self._build_catalog, public, tuple(memory.entries.values()))
++                self._catalog, self._revision = catalog, revision
++            catalog = self._catalog
++        query = fold(keyword)[:100]
++        matches = [(key, row) for key, text, row in catalog if query in text] if query else None
++        if matches is not None:
++            matches.sort(key=lambda pair: pair[0] != query)
++        total = len(matches) if matches is not None else len(catalog)
++        page = max(1, min(page, (total + size - 1) // size))
++        start = (page - 1) * size
++        rows = ([row for _, row in matches[start:start + size]] if matches is not None
++                else [row for _, _, row in catalog[start:start + size]])
++        def display(row):
++            source = row.get("provenance")
++            return {"term": row["phrase"], "meaning": row.get("meaning") or "",
++                    "usage": row.get("usage") or "", "source":
++                    "自定义" if source == "custom" else "公共梗百科" if source == "memewiki" else "本地梗记忆"}
++        return {"available": True, "total": total, "page": page, "rows": [display(row) for row in rows]}
++
++    async def supplement(self, term, raw_content_list=None):
++        row = self.exact(term)
++        if row and row.get("meaning"):
++            return f"{row['meaning']}（来自大肥龙梗百科，供群内释义参考）"
++        if self.web is not None:
++            return await self.web.supplement(term, raw_content_list)
++        return None
+diff --git a/core/page_api.py b/core/page_api.py
+--- a/core/page_api.py
++++ b/core/page_api.py
+@@ -40,6 +40,7 @@
+             ("overview", self.get_overview, ["GET"], "Self Learning embedded overview"),
+             ("dashboard", self.get_dashboard, ["GET"], "Self Learning embedded dashboard aggregate"),
+             ("jargon", self.get_jargon, ["GET"], "Self Learning embedded jargon module"),
++            ("jargon/glossary", self.get_project_glossary, ["GET"], "共享梗百科词库"),
+             ("jargon/action", self.post_jargon_action, ["POST"], "Self Learning embedded jargon actions"),
+             ("style", self.get_style, ["GET"], "Self Learning embedded expression learning module"),
+             ("style/action", self.post_style_action, ["POST"], "Self Learning embedded expression actions"),
+@@ -129,6 +130,12 @@
+             filter_mode=self._query_value(args, "filter", ""),
+         )
+         return self._ok(payload)
++
++    async def get_project_glossary(self):
++        args = self._query()
++        glossary = self.plugin.project_glossary
++        data = await glossary.page(self._query_value(args, "keyword", ""), self._query_int(args, "page", 1))
++        return self._ok(data)
+ 
+     async def post_jargon_action(self) -> dict[str, Any]:
+         body = await self._body()
+diff --git a/services/jargon/jargon_query.py b/services/jargon/jargon_query.py
+--- a/services/jargon/jargon_query.py
++++ b/services/jargon/jargon_query.py
+@@ -18,7 +18,7 @@
+ class JargonQueryService:
+     """黑话查询服务 - 供LLM工具调用"""
+ 
+-    def __init__(self, db_manager, cache_ttl: int = 60):
++    def __init__(self, db_manager, cache_ttl: int = 60, glossary=None):
+         """
+         初始化黑话查询服务
+ 
+@@ -27,6 +27,7 @@
+             cache_ttl: 缓存有效期（秒），默认60秒
+         """
+         self.db = db_manager
++        self.glossary = glossary
+ 
+         # 使用 cachetools.TTLCache - 自动过期管理
+         self._cache = TTLCache(maxsize=500, ttl=cache_ttl)
+@@ -93,6 +94,12 @@
+             )
+ 
+             # 格式化输出
++            if include_global and self.glossary and not any(
++                str(row.get("content") or "").casefold() == keyword.strip().casefold() for row in results
++            ):
++                entry = self.glossary.exact(keyword)
++                if entry:
++                    results = [{"content": entry["phrase"], "meaning": entry["meaning"] + "（梗百科）"}, *results][:limit]
+             if not results:
+                 return f"未找到关于'{keyword}'的黑话记录"
+ 
+diff --git a/services/jargon/jargon_miner.py b/services/jargon/jargon_miner.py
+--- a/services/jargon/jargon_miner.py
++++ b/services/jargon/jargon_miner.py
+@@ -700,21 +700,7 @@
+         if not meaning:
+             return False
+ 
+-        # 补充前重读数据库，写回时只覆盖释义相关字段，
+-        # 避免用本地的旧快照覆盖并发的计数/上下文更新。
+-        current = await self.db.get_jargon(jargon.chat_id, jargon.content)
+-        if current and (
+-            current.get('is_complete')
+-            or str(current.get('meaning') or '').strip()
+-        ):
+-            return False
+-
+-        payload = dict(current) if current else self._jargon_to_dict(jargon)
+-        payload['is_jargon'] = True
+-        payload['meaning'] = meaning
+-        payload['updated_at'] = datetime.now()
+-        await self.db.update_jargon(payload)
+-        return True
++        return await self.db.supplement_empty_definition(jargon.chat_id, jargon.content, meaning)
+ 
+     def _raw_content_list(self, jargon: Jargon) -> List[str]:
+         raw_content_list = safe_parse_llm_json(jargon.raw_content) or []
+diff --git a/services/database/facades/jargon_facade.py b/services/database/facades/jargon_facade.py
+--- a/services/database/facades/jargon_facade.py
++++ b/services/database/facades/jargon_facade.py
+@@ -7,7 +7,7 @@
+ import json
+ from typing import Dict, List, Optional, Any
+ 
+-from sqlalchemy import select, and_, func, desc, or_, case
++from sqlalchemy import select, update, and_, func, desc, or_, case
+ from sqlalchemy.exc import IntegrityError
+ from astrbot.api import logger
+ 
+@@ -193,6 +193,30 @@
+             return None
+ 
+     # 3. update_jargon
++    async def get_confirmed_group_definition(self, chat_id: str, content: str) -> Optional[str]:
++        async with self.get_session() as session:
++            stmt = select(Jargon.meaning).where(
++                Jargon.chat_id == chat_id,
++                Jargon.content == content,
++                Jargon.is_jargon.is_(True),
++                Jargon.is_complete.is_(True),
++            )
++            return await session.scalar(stmt)
++
++    async def supplement_empty_definition(self, chat_id: str, content: str, meaning: str) -> bool:
++        """Install a provisional definition only while this candidate is still undecided."""
++        async with self.get_session() as session:
++            stmt = update(Jargon).where(
++                Jargon.chat_id == chat_id,
++                Jargon.content == content,
++                Jargon.is_complete.is_not(True),
++                Jargon.is_jargon.is_not(False),
++                func.trim(func.coalesce(Jargon.meaning, "")) == "",
++            ).values(meaning=meaning, is_jargon=True, updated_at=int(time.time()))
++            result = await session.execute(stmt)
++            await session.commit()
++            return result.rowcount == 1
++
+     async def update_jargon(self, jargon_data: Dict[str, Any]) -> bool:
+         """更新现有黑话记录
+ 
+diff --git a/services/database/sqlalchemy_database_manager.py b/services/database/sqlalchemy_database_manager.py
+--- a/services/database/sqlalchemy_database_manager.py
++++ b/services/database/sqlalchemy_database_manager.py
+@@ -1017,6 +1017,12 @@
+     async def insert_jargon(self, jargon_data: Dict[str, Any]) -> Optional[int]:
+         return await self._call_jargon("insert_jargon", None, jargon_data)
+ 
++    async def get_confirmed_group_definition(self, chat_id: str, content: str) -> Optional[str]:
++        return await self._call_jargon("get_confirmed_group_definition", None, chat_id, content)
++
++    async def supplement_empty_definition(self, chat_id: str, content: str, meaning: str) -> bool:
++        return await self._call_jargon("supplement_empty_definition", False, chat_id, content, meaning)
++
+     async def update_jargon(self, jargon_data: Dict[str, Any]) -> bool:
+         return await self._call_jargon("update_jargon", False, jargon_data)
+ 
+diff --git a/services/jargon/web_search_definition.py b/services/jargon/web_search_definition.py
+--- a/services/jargon/web_search_definition.py
++++ b/services/jargon/web_search_definition.py
+@@ -31,6 +31,7 @@
+ 
+ # AstrBot provider_settings 中的搜索密钥配置名（与内置 web search 一致）。
+ _PROVIDER_KEY_SETTINGS = {
++    "deepseek": ("websearch_deepseek_key", "list"),
+     "tavily": ("websearch_tavily_key", "list"),
+     "bocha": ("websearch_bocha_key", "list"),
+     "exa": ("websearch_exa_key", "list"),
+@@ -38,7 +39,7 @@
+ }
+ 
+ # auto 模式下的探测顺序：先跟随 AstrBot websearch_provider，再按此顺序兜底。
+-_PROVIDER_FALLBACK_ORDER = ("tavily", "bocha", "exa", "baidu")
++_PROVIDER_FALLBACK_ORDER = ("tavily", "bocha", "exa", "baidu", "deepseek")
+ 
+ _SEARCH_TIMEOUT_SECONDS = 10.0
+ 
+@@ -133,6 +134,8 @@
+             return []
+         settings = self._get_settings()
+         try:
++            if provider == "deepseek":
++                return await self._search_deepseek(settings, query, max_results)
+             if provider == "tavily":
+                 return await self._search_tavily(settings, query, max_results)
+             if provider == "bocha":
+@@ -177,6 +180,22 @@
+         keys = _provider_keys(settings, provider)
+         return keys[0] if keys else ""
+ 
++    async def _search_deepseek(
++        self, settings: Dict[str, Any], query: str, max_results: int
++    ) -> List[Dict[str, str]]:
++        key = self._first_key(settings, "deepseek")
++        data = await self._fetch_json(
++            "POST",
++            "https://api.deepseek.com/v1/tools/search",
++            {"Authorization": f"Bearer {key}"},
++            payload={"query": query[:128], "count": min(50, max(1, max_results)), "need_content": False},
++        )
++        return [
++            {"title": item.get("title") or "", "url": item.get("url") or "",
++             "snippet": item.get("summary") or item.get("snippet") or ""}
++            for item in data.get("results", []) if isinstance(item, dict)
++        ]
++
+     async def _search_tavily(
+         self, settings: Dict[str, Any], query: str, max_results: int
+     ) -> List[Dict[str, str]]:
+diff --git a/main.py b/main.py
+--- a/main.py
++++ b/main.py
+@@ -239,6 +239,15 @@
+         logger.info(StatusMessages.PLUGIN_INITIALIZED)
+ 
+     # 生命周期
++
++    async def confirmed_group_definition(self, group_id, sender_id, phrase):
++        """Expose only a finalized exact definition from the requesting QQ group."""
++        if (not group_id or not self.db_manager or not self.qq_filter
++                or not self.qq_filter.should_collect_message(str(sender_id), str(group_id))):
++            return None
++        value = await self.db_manager.get_confirmed_group_definition(str(group_id), phrase)
++        meaning = str(value or "").strip()
++        return meaning[:500] or None
+ 
+     def _register_official_page_api_if_available(self) -> None:
+         """Register AstrBot embedded Plugin Page APIs on supported versions."""
+diff --git a/pages/dashboard/index.html b/pages/dashboard/index.html
+--- a/pages/dashboard/index.html
++++ b/pages/dashboard/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="utf-8">
+     <meta name="viewport" content="width=device-width, initial-scale=1">
+     <meta name="color-scheme" content="light dark">
+-    <title>Self Learning Dashboard</title>
++    <title>大肥龙自主学习</title>
+     <link rel="stylesheet" href="./styles.css">
+   </head>
+   <body>
+@@ -14,7 +14,7 @@
+           <span class="brand-mark" aria-hidden="true">SL</span>
+           <div>
+             <p class="eyebrow" data-i18n="brand.eyebrow">AstrBot 内嵌 WebUI</p>
+-            <h1>Self Learning</h1>
++            <h1>大肥龙自主学习</h1>
+           </div>
+         </div>
+         <nav class="nav-list" id="nav-list">
+@@ -303,6 +303,21 @@
+             </div>
+             <button class="ghost-button" type="button" data-refresh-page="jargon-learning" data-i18n="actions.refresh">刷新</button>
+           </div>
++          <details class="panel" id="project-glossary">
++            <summary><strong>共享梗百科</strong> · 查看控制面板词库</summary>
++            <form class="inline-actions" id="glossary-search">
++              <label class="stack-field"><span>搜索词条、别名、释义或用法</span>
++                <input type="search" id="glossary-keyword" maxlength="100">
++              </label>
++              <button class="ghost-button" type="submit">搜索</button>
++            </form>
++            <p id="glossary-status" aria-live="polite"></p>
++            <div id="glossary-rows"></div>
++            <div class="inline-actions">
++              <button class="ghost-button" type="button" id="glossary-prev" disabled>上一页</button>
++              <button class="ghost-button" type="button" id="glossary-next" disabled>下一页</button>
++            </div>
++          </details>
+           <section class="stat-grid" id="jargon-stat-grid" aria-label="黑话统计" data-i18n-aria-label="jargon.stats.aria"></section>
+           <div class="panel" id="jargon-import-panel" hidden>
+             <div class="panel-heading">
+diff --git a/pages/dashboard/app.js b/pages/dashboard/app.js
+--- a/pages/dashboard/app.js
++++ b/pages/dashboard/app.js
+@@ -1369,7 +1369,48 @@
+     return params;
+   }
+ 
++  let glossaryPage = 1;
++  let glossaryQuery = "";
++  let glossaryRequest = 0;
++
++  async function loadGlossary(page) {
++    const request = ++glossaryRequest;
++    const status = $("glossary-status");
++    const rows = $("glossary-rows");
++    $("glossary-prev").disabled = $("glossary-next").disabled = true;
++    status.textContent = "正在读取梗百科…";
++    rows.replaceChildren();
++    try {
++      const data = await apiGet("jargon/glossary", { keyword: glossaryQuery, page });
++      if (request !== glossaryRequest) return;
++      glossaryPage = data.page;
++      const pages = Math.max(1, Math.ceil(data.total / 20));
++      status.textContent = data.available
++        ? `共 ${data.total} 条 · 第 ${data.page} / ${pages} 页`
++        : "梗百科暂不可用。群内黑话仍可单独查询。";
++      for (const row of data.rows) {
++        const item = document.createElement("details");
++        const title = document.createElement("summary");
++        title.textContent = `${row.term} · ${row.source}`;
++        const meaning = document.createElement("p");
++        meaning.textContent = row.meaning;
++        item.append(title, meaning);
++        if (row.usage) {
++          const usage = document.createElement("p");
++          usage.textContent = `用法：${row.usage}`;
++          item.append(usage);
++        }
++        rows.append(item);
++      }
++      $("glossary-prev").disabled = data.page <= 1;
++      $("glossary-next").disabled = data.page >= pages;
++    } catch (error) {
++      if (request === glossaryRequest) status.textContent = error.message || "梗百科读取失败，请重新搜索。";
++    }
++  }
++
+   async function loadJargon(force) {
++    if (force && $("project-glossary")?.open) void loadGlossary(glossaryPage);
+     const params = jargonListParams();
+     let data;
+     try {
+@@ -4000,6 +4041,16 @@
+   }
+ 
+   function bindEvents() {
++    $("project-glossary")?.addEventListener("toggle", (event) => {
++      if (event.currentTarget.open) void loadGlossary(glossaryPage);
++    });
++    $("glossary-search")?.addEventListener("submit", (event) => {
++      event.preventDefault();
++      glossaryQuery = $("glossary-keyword").value.trim();
++      void loadGlossary(1);
++    });
++    $("glossary-prev")?.addEventListener("click", () => loadGlossary(glossaryPage - 1));
++    $("glossary-next")?.addEventListener("click", () => loadGlossary(glossaryPage + 1));
+     $("refresh-button")?.addEventListener("click", () => loadPageData(state.page, { force: true }));
+     $("emo-mood-submit")?.addEventListener("click", submitEmotionMood);
+     $("emo-mood-fill")?.addEventListener("click", fillFirstMoodGroup);
+diff --git a/.astrbot-plugin/i18n/zh-CN.json b/.astrbot-plugin/i18n/zh-CN.json
+--- a/.astrbot-plugin/i18n/zh-CN.json
++++ b/.astrbot-plugin/i18n/zh-CN.json
+@@ -1,6 +1,6 @@
+ {
+   "metadata": {
+-    "display_name": "Self Learning 自主学习",
++    "display_name": "大肥龙自主学习",
+     "short_desc": "让 AI 聊天机器人自主学习对话风格、群组黑话、社交关系和人格演化。",
+     "desc": "SELF LEARNING 自主学习插件，让 AI 聊天机器人自主学习对话风格、理解群组黑话、管理社交关系与好感度、自适应人格演化，像真人一样自然对话。使用前请手动备份人格数据。"
+   },
+@@ -520,8 +520,8 @@
+   },
+   "pages": {
+     "dashboard": {
+-      "title": "Self Learning Dashboard",
+-      "description": "Self Learning 插件的内嵌管理面板。",
++      "title": "大肥龙自主学习",
++      "description": "查看本群学到的黑话和表达，审核学习结果。",
+       "sidebar": {
+         "aria": "Self Learning 模块"
+       },
+diff --git a/metadata.yaml b/metadata.yaml
+--- a/metadata.yaml
++++ b/metadata.yaml
+@@ -1,6 +1,7 @@
+ name: "astrbot_plugin_self_learning"
+ author: "NickMo, EterUltimate"
+-display_name: "self-learning"
++display_name: "大肥龙自主学习"
++desc: "学习群聊黑话和表达，在独立的拓展功能页面审核学习结果。"
+ description: "SELF LEARNING 自主学习插件 — 让 AI 聊天机器人自主学习对话风格、理解群组黑话、管理社交关系与好感度、自适应人格演化，像真人一样自然对话。(使用前必须手动备份人格数据)"
+ version: "4.9.5"
+ repo: "https://github.com/NickCharlie/astrbot_plugin_self_learning"
+diff --git a/_conf_schema.json b/_conf_schema.json
+--- a/_conf_schema.json
++++ b/_conf_schema.json
+@@ -58,14 +58,16 @@
+           "tavily",
+           "bocha",
+           "exa",
+-          "baidu"
++          "baidu",
++          "deepseek"
+         ],
+         "labels": [
+           "跟随 AstrBot 配置",
+           "Tavily",
+           "博查",
+           "Exa",
+-          "百度千帆"
++          "百度千帆",
++          "DeepSeek"
+         ],
+         "default": "",
+         "hint": "手动指定黑话联网释义使用的搜索厂商。AstrBot 侧联网搜索走 MCP 等插件无法直接调用的方式、或未配置搜索密钥时，可在此手动选择厂商并填入下方 API Key（issue #293）"

@@ -4,6 +4,10 @@
 
 版本号属于各插件，不代表 AstrBot 框架版本。具体代码以每条记录的提交链接为准；“待发布”不代表当前 GitHub 版本已经包含相应功能。
 
+## 待发布
+
+- 自主学习支持共享梗百科、按群查询定稿黑话，并复用 DeepSeek 黑话联网搜索。可选插件适配见 [自主学习说明](integrations/self-learning/README.md)。
+
 ## 2026-11-21 · Magpie Agent 页面接管说明
 
 文档：[9bed22a](https://github.com/gxypig/da-fei-long-qqbot/commit/9bed22a704c339d7f940eeb72a4d748767b88d2b)，已核对 GitHub 远端。

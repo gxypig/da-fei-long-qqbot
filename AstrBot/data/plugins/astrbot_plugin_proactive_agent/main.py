@@ -1101,7 +1101,16 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
             return
         recent = getattr(event, "get_extra", lambda k: None)("qqbot_meme_recent") or [x for x in self._recent_messages.get(event.unified_msg_origin, []) if time.time() - x["time"] < 7200]
         req.system_prompt += context_note(recent, self._meme_hints.match(text))
-        if self._cfg("meme_memory_enabled", True) and hasattr(self, "_memory"):
+        meme_enabled = self._cfg("meme_memory_enabled", True) and hasattr(self, "_memory")
+        group_entry = None
+        if meme_enabled:
+            question = (event.get_message_str() or "").strip()
+            match = re.fullmatch(r"(?:本群的?|群里(?:的)?)?[「“\"]?([^。，！？?\s]{1,64}?)[」”\"]?(?:是啥意思|是什么意思|是什么梗|啥意思|什么意思)[？?！!。]*", question)
+            if match:
+                group_entry = await self._group_glossary(event, match.group(1))
+        if group_entry:
+            req.system_prompt += "\n以下是当前群已确认的词义，仅作释义参考：" + json.dumps(group_entry, ensure_ascii=False)
+        elif meme_enabled:
             waiting = time.monotonic()
             if optimized:
                 notes = [{"status": "remembered", "entry": row} for row in self._memory.contextual(event.get_message_str() or text, [r['text'] for r in recent[-4:]])]
@@ -1346,6 +1355,24 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
         flow.stats['stale_skipped'] += 1
         return True
 
+    async def _group_glossary(self, event, phrase):
+        if not phrase or len(phrase) > 64:
+            return None
+        group = getattr(event, "get_group_id", lambda: None)()
+        if not group or getattr(event, "get_platform_name", lambda: "")() not in ("aiocqhttp", "qq_official"):
+            return None
+        lookup = getattr(getattr(self, "context", None), "get_registered_star", None)
+        meta = lookup("astrbot_plugin_self_learning") if lookup else None
+        peer = getattr(meta, "star_cls", None) if getattr(meta, "activated", False) else None
+        read = getattr(peer, "confirmed_group_definition", None)
+        if read is None:
+            return None
+        try:
+            meaning = await asyncio.wait_for(read(group, event.get_sender_id(), phrase), timeout=0.25)
+        except Exception:
+            return None
+        return {"phrase": phrase, "meaning": meaning, "provenance": "本群黑话"} if meaning else None
+
     @filter.llm_tool(name="remember_meme")
     async def remember_meme(self, event: AstrMessageEvent, phrase: str):
         """明确询问梗的含义、出处或要求记住时，查询已有记忆；没有就联网核实并保存公共含义、用法与来源。普通闲聊的自动学习由后台完成，不要为随口接梗调用。不要输入聊天全文或私人信息。
@@ -1356,6 +1383,9 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
         if not self._cfg("meme_memory_enabled", True):
             return "梗记忆已关闭。"
         try:
+            group_entry = await self._group_glossary(event, phrase.strip())
+            if group_entry:
+                return json.dumps({"status": "remembered", "entry": group_entry}, ensure_ascii=False)
             if self._cfg('latency_optimization_enabled', False) and not explicit_meme_request(event.get_message_str()):
                 notes = self._memory.match(phrase)
                 if notes: return json.dumps({'status': 'remembered', 'entry': notes[0]}, ensure_ascii=False)
