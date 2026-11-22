@@ -224,11 +224,14 @@ class ExplorationLoop(ReadingTools):
             count=self.state().get('failures',0)+1
             self.log((self.state().get('intent') or {}).get('decision',{}).get('action','decide'),'failed',error=str(exc)[:250])
             # Read-only failure never loops infinitely; keep chosen step for explicit retry.
-            retry_at=now+min(1800,30*2**min(count,6))
-            self.update(state='failed' if count>=5 else 'retry',reason=(str(exc) or type(exc).__name__)[:250],failures=count,retry_at=retry_at,next_at=retry_at,tool_ready=False)
+            temporary = isinstance(exc, TimeoutError) or type(exc).__name__ in {
+                'APITimeoutError', 'APIConnectionError', 'InternalServerError', 'RateLimitError'}
+            terminal = count >= 5 and not temporary
+            retry_at = now + min(21600 if temporary else 1800, 30 * 2 ** min(count, 10))
+            self.update(state='failed' if terminal else 'retry',reason=(str(exc) or type(exc).__name__)[:250],failures=count,retry_at=retry_at,next_at=retry_at,tool_ready=False)
             # Invalid IDs/targets require a new decision, not the same failing replay.
             if isinstance(exc,ValueError):self.update(intent=None)
-            if count>=5:self.update(manual_pause=True)
+            if terminal:self.update(manual_pause=True)
             await self.durable()
         finally:
             self.update(active_seconds=self.state().get('active_seconds',0)+time.monotonic()-started)

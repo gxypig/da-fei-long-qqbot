@@ -52,6 +52,13 @@ class Storage(unittest.TestCase):
             if not cursor:break
         self.assertEqual(len(ids),69);self.assertEqual(len(set(ids)),69)
 
+    def test_current_question_outranks_incidental_recent_topics(self):
+        self.store.remember(memory(key='故乡',content='家乡是桂林',at=110))
+        self.store.remember(memory(key='午饭',content='午饭爱吃炒饭和红烧排骨',at=120))
+        result = self.store.recall(ORIGIN, '桂林 午饭爱吃炒饭和红烧排骨', focus='桂林')
+        self.assertEqual(result[0]['fact_key'], '故乡')
+
+
 class Runtime(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.now=100000.;self.busy=False;self.config={'platform_id':'test'}
@@ -62,6 +69,29 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         self.s=MemoryLife(self.p,self.root,clock=lambda:self.now);self.p._memory_life=self.s;await self.s.start()
     async def asyncTearDown(self):await self.s.close();await self.life.store.close();self.tmp.cleanup()
     def enable(self,**kw):self.config.update(kw);self.s.config_changed()
+    async def test_fifth_transport_timeout_remains_retryable(self):
+        self.enable(long_memory_enabled=True)
+        self.observe()
+        row = next(r for r in self.s.store.rows.values() if r.get('type') == 'input')
+        self.s.store.put(row['id'], {**row, 'at': self.now - 301, 'attempts': 4})
+        self.p._generate_json.side_effect = TimeoutError()
+        await self.s.extract()
+        saved = self.s.store.rows[row['id']]
+        self.assertEqual(saved['state'], 'retry')
+        self.assertGreater(saved['retry_at'], self.now)
+
+    async def test_existing_reading_evidence_recalled_only_in_its_scope(self):
+        self.enable(active_reading_enabled=True)
+        row = dict(type='material', state='ready', title='一次读书记录', at=self.now,
+                   content='讨论潮汐锁定现象', thought='很有意思', visibility=ORIGIN,
+                   scope='正文', url='', tokens=[])
+        self.s.store.put('material:cached', row)
+        self.s.refresh_materials()
+        result = await self.s.projection(ORIGIN, '潮汐锁定')
+        self.assertIn('一次读书记录', result['reading_context'])
+        other = await self.s.projection('test:FriendMessage:99999', '潮汐锁定')
+        self.assertFalse(other['reading_context'])
+
     def observe(self,i=0):self.s.observe(ORIGIN,str(i),'我喜欢茉莉花茶','123456',self.now)
     def answer(self):return json.dumps({'memories':[{'source_id':'0','quote':'喜欢茉莉花茶','subject':'123456','fact_key':'茶偏好','kind':'preference','content':'喜欢茉莉花茶'}]})
     async def test_defaults_off_no_collection_injection_model(self):

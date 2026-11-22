@@ -67,13 +67,16 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             self.db.execute('INSERT INTO changes(memory_id,at,kind,body) VALUES(?,?,?,?)',(id_,now,'corrected' if old else 'added',json.dumps({'previous':old['id'] if old else None})))
             self.generation+=1
             return {'status':'corrected' if old else 'added','id':id_,'previous':old['id'] if old else None}
-    def recall(self,scope,query,limit=5):
+    def recall(self,scope,query,limit=5,focus=None):
         tokens=terms(query)
         if not valid_scope(scope) or not tokens:return []
+        focus_terms = terms(focus or '')
+        weights = ("SUM(CASE WHEN t.term IN (" + ",".join("?" for _ in focus_terms)
+                   + ") THEN 1 ELSE 0 END)") if focus_terms else "COUNT(*)"
         with self.lock:
-            rows=self.db.execute(f"""SELECT m.*,COUNT(*) AS score FROM memory_terms t JOIN memories m ON m.id=t.memory_id
+            rows=self.db.execute(f"""SELECT m.*,{weights} AS focus_score,COUNT(*) AS score FROM memory_terms t JOIN memories m ON m.id=t.memory_id
 WHERE m.scope=? AND m.status='active' AND t.term IN ({','.join('?' for _ in tokens)})
-GROUP BY m.id ORDER BY score DESC,m.source_at DESC LIMIT ?""",(scope,*tokens,min(5,max(1,limit)))).fetchall()
+GROUP BY m.id ORDER BY focus_score DESC,score DESC,m.source_at DESC LIMIT ?""",(*focus_terms,scope,*tokens,min(5,max(1,limit)))).fetchall()
             return [self._row(r) for r in rows]
     @staticmethod
     def _row(row):

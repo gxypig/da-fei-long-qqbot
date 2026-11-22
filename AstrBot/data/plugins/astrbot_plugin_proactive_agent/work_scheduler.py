@@ -1253,11 +1253,10 @@ class WorkRuntime:
                 try:
                     return selected(primary.result())
                 except (APIConnectionError,APIStatusError) as transport_error:
-                    # A disconnected review has no verdict to preserve. Use
-                    # the same turn's one backup budget even when it failed
-                    # before the slow-request timer; never retry a verdict.
+                    # A transport failure produced neither a reply nor a verdict.
+                    # Spend the still-unused backup on one identical request.
                     if (isinstance(transport_error,APIStatusError) and transport_error.status_code not in {408,429,500,502,503,504}
-                            or primary_kind != 'review' or first_review is not None
+                            or primary_kind not in {'interactive', 'review'} or first_review is not None
                             or self.scheduler._closed or not self.enabled
                             or not self._hedge_seconds() or state.hedge_used
                             or not state.live or state.delivered):
@@ -1265,7 +1264,7 @@ class WorkRuntime:
                     state.hedge_used = True
                     result = await self.model_call(
                         template, lambda: backup_operation(recovery_args, recovery_kwargs),
-                        kind=primary_kind, hedge=hedge_control, maximum=attempts(recovery_kwargs))
+                        kind=primary_kind, hedge=hedge_control, maximum=1)
                     if result is _HEDGE_SKIPPED:
                         raise
                     self._hedge_stat('won', state, template)
@@ -1569,6 +1568,22 @@ def install_work_runtime(plugin):
     chat_signature = inspect.signature(previous_chat)
     stream_signature = inspect.signature(previous_stream)
 
+    previous_step = ToolLoopAgentRunner.step
+
+    @wraps(previous_step)
+    async def step(runner, *args, **kwargs):
+        iterator = previous_step(runner, *args, **kwargs)
+        try:
+            async for response in iterator:
+                scope = runtime._scope(owner_required=False) if lease.active and runtime.enabled else None
+                if scope and response.type == 'err' and getattr(getattr(runner, 'final_llm_resp', None), 'role', None) == 'err':
+                    from .failure_policy import native_error_notice
+                    if not native_error_notice(plugin, scope.trace, response):
+                        continue
+                yield response
+        finally:
+            await _aclose(iterator)
+
     @wraps(previous_await)
     async def await_or_stop(runner, awaitable):
         if not lease.active or not runtime.enabled:
@@ -1626,6 +1641,11 @@ def install_work_runtime(plugin):
                 return result
 
         async with runtime.parked_model():
+            if state is not None and (_kind.get() or 'interactive') == 'interactive':
+                # One wall clock for both copies, native retries, and their backoff.
+                # Only short text turns carrying the local casual-chat marker qualify.
+                async with asyncio.timeout(65):
+                    return await runtime._hedged_chat(provider, observed_chat, args, kwargs, values, state)
             if state is not None:
                 return await runtime._hedged_chat(provider, observed_chat, args, kwargs, values, state)
             return await runtime.model_call(provider, lambda: observed_chat(_isolated_provider(provider), *args, **kwargs),maximum=attempts(kwargs))
@@ -1693,6 +1713,7 @@ def install_work_runtime(plugin):
                                        platform=_config_get(runtime.cfg, 'platform_id', 'aiocqhttp'), receipt=_receipt.get)
 
     patches = [(PipelineScheduler, 'execute', execute, previous_execute),
+               (ToolLoopAgentRunner, 'step', step, previous_step),
                (ToolLoopAgentRunner, '_await_or_stop', await_or_stop, previous_await),
                (InternalAgentSubStage, 'process', process, previous_process),
                (ProviderOpenAIOfficial, 'text_chat', text_chat, previous_chat),

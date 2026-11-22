@@ -45,6 +45,22 @@ class ReviewTransportRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.runtime._hedge_tasks)
         self.assertEqual(self.runtime.scheduler.status()['running'],0)
 
+    async def test_casual_chat_recovers_before_hedge_timer(self):
+        from data.plugins.astrbot_plugin_proactive_agent.reply_pipeline import TAIL_GUARD_MARKER
+        calls = []
+        async def handler(request):
+            calls.append(json.loads(request.content))
+            if len(calls) == 1:
+                raise httpx.ConnectError('temporary', request=request)
+            return self.answer()
+        provider = self.provider(handler)
+        with self.runtime.reply_work(Event()):
+            reply = await asyncio.wait_for(provider.text_chat(prompt='hello',
+                system_prompt=TAIL_GUARD_MARKER, request_max_retries=1), 5)
+        self.assertEqual(reply.completion_text, '测试答复')
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])
+
     async def test_persistent_connection_failure_is_bounded_to_two_attempts(self):
         async def handler(request):raise httpx.ConnectError('synthetic unavailable',request=request)
         _,reviewer=self.reviewer(handler)
