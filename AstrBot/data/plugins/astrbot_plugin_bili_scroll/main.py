@@ -422,7 +422,15 @@ class Main(star.Star):
                         'title':item.get('title',''),'url':item.get('url','')})
                     await store.flush(reservation,timeout=min(2,remaining(2)))
                 await check()
-                with observe_receipts(origin) as receipts,chat_delivery(origin), delivery_policy(check):
+                share_source = {
+                    'title': str(item.get('title', ''))[:180],
+                    'description': str(item.get('description') or item.get('desc') or '')[:500],
+                    'comments': [str(c)[:120] for c in comments[:4]] if isinstance(comments, list) else [],
+                    'url': item['url'],
+                    'mode': item.get('selection_mode') or mode or self.values().get('mode'),
+                    'bait': bool(self.values().get('bait')),
+                }
+                with observe_receipts(origin) as receipts, chat_delivery(origin, share_source), delivery_policy(check):
                     if event is not None:
                         await event.send(MessageChain([Plain(text)]))
                     else:

@@ -224,8 +224,8 @@ class ExplorationLoop(ReadingTools):
             count=self.state().get('failures',0)+1
             self.log((self.state().get('intent') or {}).get('decision',{}).get('action','decide'),'failed',error=str(exc)[:250])
             # Read-only failure never loops infinitely; keep chosen step for explicit retry.
-            temporary = isinstance(exc, TimeoutError) or type(exc).__name__ in {
-                'APITimeoutError', 'APIConnectionError', 'InternalServerError', 'RateLimitError'}
+            from .reading_runtime import temporary_model_error
+            temporary = temporary_model_error(exc)
             terminal = count >= 5 and not temporary
             retry_at = now + min(21600 if temporary else 1800, 30 * 2 ** min(count, 10))
             self.update(state='failed' if terminal else 'retry',reason=(str(exc) or type(exc).__name__)[:250],failures=count,retry_at=retry_at,next_at=retry_at,tool_ready=False)

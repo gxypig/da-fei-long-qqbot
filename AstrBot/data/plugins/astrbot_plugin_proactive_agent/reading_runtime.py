@@ -4,6 +4,16 @@ from .long_memory_store import digest
 from .work_scheduler import BackgroundPaused
 
 
+def temporary_model_error(exc):
+    if isinstance(exc, TimeoutError) or type(exc).__name__ in {
+        'APITimeoutError', 'APIConnectionError', 'InternalServerError', 'RateLimitError',
+    }:
+        return True
+    # A gateway HTML error page is distinct from an API authorization denial.
+    return (getattr(exc, 'status_code', None) == 403
+            and 'a web page, not an api reply' in str(exc).lower())
+
+
 class ReadingRuntime:
     def __init__(self,service):
         self.s=service;self.inflight={};self.idle_since=None;self.slots=asyncio.Semaphore(1)

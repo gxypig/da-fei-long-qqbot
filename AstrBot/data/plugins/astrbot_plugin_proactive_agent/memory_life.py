@@ -178,8 +178,8 @@ class MemoryLife:
         except BackgroundPaused:raise
         except Exception as exc:
             count=batch[0].get('attempts',0)+1
-            temporary = isinstance(exc, TimeoutError) or type(exc).__name__ in {
-                'APITimeoutError', 'APIConnectionError', 'RateLimitError', 'InternalServerError'}
+            from .reading_runtime import temporary_model_error
+            temporary = temporary_model_error(exc)
             terminal = count >= 5 and not temporary
             delay = min(21600 if temporary else 1800, 30 * 2 ** min(count, 10))
             for row in batch:
