@@ -4,6 +4,28 @@ from .reading_runtime import reading_evidence
 
 class ReadingContentError(ValueError):pass
 
+def interesting_detour(observation, material):
+    quote = observation.get('quote')
+    return (observation.get('interesting_detour') is True
+            and isinstance(quote, str) and len(quote.strip()) >= 2 and quote in material.get('content', '')
+            and isinstance(observation.get('thought'), str) and bool(observation['thought'].strip())
+            and isinstance(observation.get('share_reason'), str) and bool(observation['share_reason'].strip()))
+
+
+def chat_share_error(source, text):
+    if not source:
+        return ''
+    url = source.get('url') or ''
+    links = re.findall(r'https?://[^\s<>“”「」]+', text)
+    if url.startswith(('http://', 'https://')) and links != [url]:
+        return '请保留分享材料的原网址'
+    if links and not url.startswith(('http://', 'https://')):
+        return '这份材料没有可核实的网址，请直接分享内容'
+    if not re.search(r'[^\W_]', re.sub(r'https?://\S+', '', text)):
+        return '请保留大肥龙想说的具体看法'
+    return ''
+
+
 def material_for(plugin,candidate):
     basis=candidate.get('basis',{})
     if basis.get('operation')!='extended_reading':return None

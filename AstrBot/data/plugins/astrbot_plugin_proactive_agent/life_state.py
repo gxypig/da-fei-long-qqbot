@@ -344,7 +344,7 @@ class ProactiveLife:
         except RuntimeError:pass
 
     @recipient_task(lambda self,origin,*a,**kw:origin)
-    async def opportunity(self,origin,mode='free',required=False,dry_run=False,check=None,event_id=None):
+    async def opportunity(self,origin,mode='free',required=False,dry_run=False,check=None,event_id=None,contact_reason=None):
         if dry_run:
             candidate=self.candidate(origin,mode,required,preview=True,event_id=event_id)
             if candidate:candidate={**candidate,'preview':True}
@@ -360,9 +360,21 @@ class ProactiveLife:
             recent=[] if origin=='qzone' else list(p._recent_messages.get(origin,[]))[-8:]
             payload={'candidate':candidate,'recent_messages':recent,'already_confirmed':variety(p).history(origin)}
             system=COMPOSE_SYSTEM.replace('为大肥龙的一次主动联系','为当前角色的一次主动联系').replace('虚拟龙娘日常','角色的虚拟日常').replace('保持嘴欠、傲娇、亲近而自然的龙娘风格','按当前人格的用途版本表达')+'\n'+await role_context(p,origin,[r['text'] for r in recent],cid,'schedule' if mode=='fixed' else 'proactive')
-            from .reading_share import material_for,text_error,ensure_text
-            reading_material=material_for(p,candidate) if origin=='qzone' else None
+            from .reading_share import material_for,text_error,ensure_text,chat_share_error
+            source_material=material_for(p,candidate)
+            reading_material=source_material if origin=='qzone' else None
+            chat_source=None
+            if contact_reason:
+                payload['contact_reason']=contact_reason
+            if source_material and origin!='qzone':
+                chat_source={k:source_material.get(k) for k in ('title','url','basis','thought','scope','reading_level')}
+                payload['reading_evidence']=chat_source
+                system+='\n这是向当前聊天对象分享自己遇到的内容。结合给出的具体细节和自己的看法自然接话，有原网址就单独换行附上；无网址的梗或经历可直接聊。仅按实际阅读范围表达，不猜对方也喜欢。'
             if reading_material:payload['reading_evidence']={k:reading_material.get(k) for k in ('title','url','basis','thought','scope')}
+            if contact_reason and origin!='qzone' and not chat_source:
+                basis=candidate['basis']
+                chat_source={'title':basis.get('summary',''), 'scope':basis.get('source',''), 'url':basis.get('url','')}
+                payload['sharing_basis']=chat_source
             attempt={'state':'preparing'};token=delivery_scope.set(attempt)
             async def permitted():
                 if check:await check()
@@ -385,19 +397,36 @@ class ProactiveLife:
                     if latest['decision']!='send':raise BackgroundPaused(latest['reason'])
                 from .conversation_review import attachment_policy
                 def final_content_check(action,params):
-                    if action.removesuffix('_async')=='send_qzone_msg':ensure_text(reading_material,params.get('content',''))
+                    if action.removesuffix('_async')=='send_qzone_msg':
+                        ensure_text(reading_material,params.get('content',''))
+                    elif chat_source and 'message' in params:
+                        message=params['message']
+                        if isinstance(message,list):
+                            message=''.join(part['data']['text'] for part in message if part.get('type')=='text')
+                        problem=chat_share_error(chat_source,str(message))
+                        if problem:raise ValueError(problem)
                 with explicit_route(origin),delivery_policy(boundary_check),attachment_policy(final_content_check),for_session(origin,cid,epoch):
                     if origin=='qzone':
                         attempt['state']='submitted';await p._post_qzone(content,[]);attempt['state']='confirmed'
-                    elif await p.context.send_message(origin,p._build_chain(content,[])) is False:
-                        raise DeliveryUnconfirmed('平台未接受消息')
+                    else:
+                        from contextlib import nullcontext
+                        from .conversation_review import chat_delivery
+                        issue=chat_share_error(chat_source,content)
+                        if issue:raise ValueError(issue)
+                        with chat_delivery(origin,reading_source=chat_source) if chat_source else nullcontext():
+                            if await p.context.send_message(origin,p._build_chain(content,[])) is False:
+                                raise DeliveryUnconfirmed('平台未接受消息')
             try:
                 with model_work('scheduled' if required else 'background'):
                     for generation_try in range(3):
                         await permitted()
                         data=json_object(await p._generate_json(system,payload,origin))
                         generated=p._clean(str(data.get('content','')))
-                        issue=text_error(reading_material,generated) if data.get('decision')=='send' else ''
+                        if chat_source and generated and data.get('decision')=='send':
+                            url=chat_source.get('url') or ''
+                            if url.startswith(('http://','https://')) and 'http://' not in generated and 'https://' not in generated:
+                                generated+='\n'+url
+                        issue=(chat_share_error(chat_source,generated) or text_error(reading_material,generated)) if data.get('decision')=='send' else ''
                         previous=self.store.rows.get('candidate:'+candidate['id'],{})
                         drafts=[*previous.get('drafts',[]),{'at':self.clock(),'content':generated,'issue':issue,'attempt':generation_try+1}][-3:]
                         self.store.put('candidate:'+candidate['id'],{**previous,**candidate,'status':'draft','draft':generated,'drafts':drafts})
@@ -413,7 +442,7 @@ class ProactiveLife:
                         decision={'decision':data['decision'],'reason':str(data.get('reason','没有充分联系理由'))[:300]}
                         if data['decision']=='defer':decision['retry_at']=self.clock()+300
                         self.record_decision(candidate,decision);return decision
-                    content=p._clean(str(data.get('content','')))
+                    content=generated
                     if not content.strip():raise ValueError('empty proactive content')
                     if origin=='qzone' and candidate['basis'].get('operation')=='anonymized_shared_experience':
                         from .life_public import safe_public

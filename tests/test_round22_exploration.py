@@ -38,6 +38,17 @@ class Exploration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row['source_scope'],ORIGIN);self.assertEqual(row['pages'],['material:old'])
         self.assertEqual(row['actions'][0]['state'],'legacy_recorded')
         ident=row['id'];await self.a.migrate();self.assertEqual(self.a.state()['id'],ident)
+    async def test_interesting_detour_can_be_shared_in_same_read_decision(self):
+        self.setup()
+        material=await self.material()
+        note=dict(self.observation(material), relevant=False, interesting_detour=True,
+                  worth_sharing=True, share_reason='这个留白方法值得拿来试试')
+        with patch.object(self.life,'opportunity',AsyncMock(return_value={'decision':'confirmed'})) as send:
+            await self.step(self.decision('share',material_id=material['id'],target_id=OTHER,
+                                          contact_reason=note['share_reason'],observations=[note]))
+        self.assertTrue(self.s.store.rows[material['id']]['worth_sharing'])
+        self.assertEqual(send.await_args.args[0], OTHER)
+
     async def test_one_page_finish_without_second_read_or_share(self):
         self.setup();m=await self.material();await self.step(self.decision('finish',observations=[self.observation(m)]))
         self.assertEqual(self.a.state()['state'],'finished');self.assertEqual(len(self.a.state()['pages']),1)
@@ -230,6 +241,31 @@ class ShareBoundary(unittest.IsolatedAsyncioTestCase):
         self.plugin._memory_life=SimpleNamespace(store=SimpleNamespace(rows={self.material['id']:self.material}),material_enabled=lambda e:True,share_allowed=lambda *a,**k:True)
         self.event=self.life.event('tool','读了绘画文章',visibility='public',completed=True,extra={'operation':'extended_reading','extended_material':self.material['id']})
         self.plugin._post_qzone=AsyncMock(return_value={'tid':'confirmed-test'})
+    async def check_reading_share(self, origin):
+        url='https://example.org/painting'
+        self.material.update(title='绘画笔记',url=url,scope='网页正文')
+        caption='蓝色背景里只留一点金色，比铺满画面耐看'
+        self.plugin._generate_json.return_value=json.dumps({'decision':'send','content':caption})
+        result=await self.life.opportunity(origin,event_id=self.event['id'],contact_reason='想聊聊这个画法')
+        self.assertEqual(result['decision'],'confirmed',result)
+        self.assertEqual(self.sent[-1],(origin,caption+'\n'+url))
+        payload=self.plugin._generate_json.await_args.args[1]
+        self.assertEqual(payload['reading_evidence']['thought'],self.material['thought'])
+
+    async def test_friend_receives_article_opinion_and_link(self):
+        await self.check_reading_share(self.origin)
+
+    async def test_group_receives_article_opinion_and_link(self):
+        await self.check_reading_share('aiocqhttp:GroupMessage:22')
+
+    def test_optional_off_topic_discovery_requires_grounded_thought(self):
+        from data.plugins.astrbot_plugin_proactive_agent.reading_share import interesting_detour,chat_share_error
+        note={'interesting_detour':True,'quote':self.material['basis'],'thought':self.material['thought'],'share_reason':'想聊聊留白'}
+        self.assertTrue(interesting_detour(note,self.material))
+        self.assertFalse(interesting_detour(dict(note,quote='凭空想象的细节'),self.material))
+        self.assertEqual(chat_share_error({'url':''},'这个梗的妙处在谐音'),'')
+        self.assertTrue(chat_share_error({'url':'https://example.org'},'https://example.org'))
+
     async def test_three_bad_generations_saved_no_post_and_reviewer_off(self):
         self.plugin._generate_json.return_value=json.dumps({'decision':'send','content':'https://example.org/article'})
         result=await self.life.opportunity('qzone',event_id=self.event['id'])

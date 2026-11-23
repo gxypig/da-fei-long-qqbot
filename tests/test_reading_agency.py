@@ -103,6 +103,14 @@ class Agency(unittest.IsolatedAsyncioTestCase):
         self.p._generate_json.return_value=json.dumps({'relevant':True,'thought':'','worth_sharing':False})
         with patch(M+'persona_authority.bind_origin',AsyncMock(return_value={})),patch.object(self.s,'_read',AsyncMock()) as read:await self.s.reading()
         read.assert_not_called();materials=[r for r in self.s.store.rows.values() if r.get('type')=='material'];self.assertEqual(len(materials),1);self.assertEqual(materials[0]['visibility'],'public');self.assertEqual(materials[0]['state'],'read')
+    async def test_public_discovery_needs_no_prior_recipient_quote(self):
+        self.setup()
+        event=self.life.event('tool','发现了一个有趣的绘画技巧',visibility='public',completed=True)
+        with patch.object(self.life,'opportunity',AsyncMock(return_value={'decision':'confirmed'})) as send:
+            await self.step(self.decision('share',event_id=event['id'],target_id=OTHER,contact_reason='这个留白技巧值得聊'))
+        self.assertEqual(send.await_args.args[0],OTHER)
+        self.assertEqual(send.await_args.kwargs['contact_reason'],'这个留白技巧值得聊')
+
     async def test_model_selects_event_and_target_without_unanswered_stop(self):
         self.setup();self.a.update(source_scope=OTHER);event=self.life.event('tool','实际读了某篇文章',visibility='public',completed=True)
         self.life.store.put('contact:'+OTHER,{'unanswered':50,'last_confirmed_at':self.now,'last_content':'聊过水墨画法'})
