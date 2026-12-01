@@ -290,12 +290,11 @@ class ReplyPipelineMixin:
             except Exception as exc:self._audit('local_repair',{'status':'failed','error':type(exc).__name__})
         self._audit('local_repair',{'status':'template_fallback','issues':problems})
         event.set_extra('qqbot_send_path','template_receipt')
-        from .persona_authority import fallback_text
         from .reply_jobs import current_job
-        from .failure_policy import quiet_failure
+        from .failure_policy import quiet_failure,failure_reply
         job=current_job.get()
         if job:job.execution_result='failed';job.reply_purpose='error_notification'
-        return '' if quiet_failure(job,state) else fallback_text('reply_failure',state)
+        return '' if quiet_failure(job,state) else failure_reply(self,event,state)
 
     async def run_auxiliary(self, factory):
         from .work_scheduler import model_work

@@ -188,7 +188,7 @@ class ReplyReviewer:
     async def _review(self, text, *, origin, recent=(), mode="chat", media=0, prior_replies=(), character=None, on_verdict=None, record_id=None):
         if not text.strip():return text
         from .send_checks import own_style,issues as hard_issues
-        from .review_contract import original_evidence,goals,WRITER,RULE_VERSION
+        from .review_contract import original_evidence,goals,WRITER,RULE_VERSION,reply_urls
         from .persona_authority import role_text,functional_style
         from .review_input import RULE as INPUT_RULE
         from .identity_expression import RULE as IDENTITY_RULE
@@ -203,7 +203,7 @@ class ReplyReviewer:
             formatted=candidate
             base,input_images=original_evidence(origin,recent,prior_replies,state,mode,media)
             if self.history and record_id:self.history.update(record_id,formatted=formatted,format_changed=hashlib.sha256(formatted.encode()).hexdigest()!=self.history.store.rows.get(record_id,{}).get('original_sha256',hashlib.sha256(text.encode()).hexdigest()))
-            urls=re.findall(r'https?://[^\s<>“”「」]+',text)
+            urls=reply_urls(text)
             base['不可改变的事实']['网址']=urls
             if self.history and record_id:self.history.update(record_id,rule_version=RULE_VERSION,independent_review=False,
                 trusted_facts=base['可信状态'],queue_ms=round((execution-started)*1000))
@@ -253,7 +253,7 @@ class ReplyReviewer:
                         if re.search(r'(?:把|提供|告诉我|发我).{0,10}(?:视频主题|视频内容|视频标题).{0,12}(?:发我|给我|才能写|才能推荐)', caption):
                             issues.append('资料已经提供，直接写推荐，不向收件人索取素材')
                     if mode=='chat':issues+=voice_issues(candidate,state)
-                    if urls and re.findall(r'https?://[^\s<>“”「」]+',candidate)!=urls:issues.append('必须逐字保留给定网址')
+                    if urls and reply_urls(candidate)!=urls:issues.append('必须逐字保留给定网址')
                     data=await call('judge',judge_system,{**copy.deepcopy(base),'待发文字':candidate,
                         '必须修正的问题':list(dict.fromkeys(issues))})
                     if any(type(data.get(k)) is not bool for k in ('pass','natural','chat_fit')):raise ValueError('Missing review judgements')

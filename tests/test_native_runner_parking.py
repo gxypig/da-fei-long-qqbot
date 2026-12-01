@@ -22,17 +22,17 @@ class NativeRunnerParking(unittest.IsolatedAsyncioTestCase):
         self.restore();await self.runtime.close()
         for client in self.clients:await client.aclose()
 
-    async def test_model_error_receipt_is_fixed_text_and_never_repeats_after_delivery(self):
+    async def test_model_error_receipt_is_local_and_never_repeats_after_delivery(self):
         from data.plugins.astrbot_plugin_proactive_agent.failure_policy import native_error_notice
         from data.plugins.astrbot_plugin_proactive_agent.conversation_review import consume_approval
-        from data.plugins.astrbot_plugin_proactive_agent.persona_registry import FALLBACKS
+        from data.plugins.astrbot_plugin_proactive_agent.failure_policy import UNBOUND_LINES
         ev = event()
         trace = SimpleNamespace(event=ev, target=('p', 'FriendMessage', 'test'), delivered=False)
         plugin = SimpleNamespace(review_policy_version=lambda: 3, _audit=lambda *_: None)
         result = SimpleNamespace(data={'chain': 'private internal diagnostic'})
         self.assertTrue(native_error_notice(plugin, trace, result))
         text = result.data['chain'].chain[0].text
-        self.assertEqual(text, FALLBACKS['reply_failure'])
+        self.assertIn(text, UNBOUND_LINES)
         self.assertTrue(consume_approval(ev.unified_msg_origin, text, policy_version=3))
         trace.delivered = True
         self.assertFalse(native_error_notice(plugin, trace, result))

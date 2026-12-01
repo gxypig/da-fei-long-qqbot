@@ -1248,6 +1248,13 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
         draft = "\n".join(part.text for part in plains) if plains else (response.completion_text or "")
         if not draft.strip():
             return
+        if (event.get_extra('qqbot_send_path') == 'template_receipt'
+                and event.get_extra('qqbot_failure_line') == draft
+                and (not chain or all(isinstance(p, Plain) for p in chain.chain))):
+            if not await self.drop_stale_reply(event, response):
+                response.qqbot_status_receipt = draft
+                apply_status_receipt(self, event, run_context, response)
+            return
         origin = event.unified_msg_origin
         prior_replies = []
         messages = getattr(run_context, "messages", [])
@@ -1271,6 +1278,10 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
             media = sum(not isinstance(p, Plain) and type(p).__name__ not in {'At', 'Reply'} for p in chain.chain) if chain else 0
             speed = self.review_settings(event)['mode'] == 'speed_first'
             used_tools=current_turn_used_tools(messages) or has_deferred_prelude(run_context)
+            if used_tools:
+                from .review_input import search_evidence
+                sources=search_evidence(messages)
+                if sources:state={**state,'current_search_results':sources}
             reasons = fast_path_issues(draft, event.get_message_str() or '', mode=mode, media=media,
                 state=state, used_tools=used_tools, prediction=self.reply_prediction(event)) if speed else ['full_policy']
             checked,fast=draft,not reasons
@@ -1301,16 +1312,15 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
                 event.stop_event();response.completion_text=''
                 if chain:chain.chain.clear()
                 raise
-            from .persona_authority import fallback_text
             state=event.get_extra('qqbot_character') or {}
-            from .failure_policy import quiet_failure
+            from .failure_policy import quiet_failure,failure_reply
             if quiet_failure(job,state):
                 if job:job.execution_result='failed';job.reason='optional_reply_failed_without_notification'
                 self._audit('review_failure_skipped',{'error':type(exc).__name__})
                 event.stop_event();response.completion_text=''
                 if chain:chain.chain.clear()
                 return
-            checked=fallback_text('reply_failure',state)
+            checked=failure_reply(self,event,state)
             event.set_extra('qqbot_send_path','template_receipt')
             if job:job.execution_result='failed';job.reply_purpose='error_notification'
             self._audit('review_failure_receipt',{'error':type(exc).__name__})

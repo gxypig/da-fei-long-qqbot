@@ -178,7 +178,8 @@ class ConversationHistory(unittest.IsolatedAsyncioTestCase):
         response = LLMResponse(role="assistant", completion_text="不该发送", result_chain=MessageChain([Plain("不该发送")]))
         await plugin.review_agent_reply(event, SimpleNamespace(messages=[]), response)
         self.assertFalse(stopped)
-        self.assertEqual(response.completion_text,"这条没整理好，等会儿再试")
+        from data.plugins.astrbot_plugin_proactive_agent.failure_policy import UNBOUND_LINES
+        self.assertIn(response.completion_text, UNBOUND_LINES)
         self.assertEqual(response.result_chain.chain[0].text,response.completion_text)
 
 

@@ -34,7 +34,14 @@ def generation_kind(text):
     # Questions about tools and requests to inspect supplied material aren't creation.
     if re.search(r"为什么.{0,10}(?:生成|画|拍)|(?:怎么|如何).{0,8}(?:生成|画图|拍照)|(?:解释|分析|识别|描述|评价|看看|看下|看一下).{0,10}(?:这张|这个|这幅|我发的|附件|代码|报错|日志|配置|链接|文章|题目|作业|答案)", text):
         return "none"
-    create = bool(re.search(r"(?:生成|绘制|创作|重绘|画一|画个|画只|画张|画幅|画出|画点|画一下|帮.{0,3}画|给.{0,3}画|拍一|拍个|拍张|拍幅|拍下|拍照|自拍)", text)
+    # These are direct editing/composition requests even without the word 图片.
+    visual_request = re.search(
+        r'^(?:请|麻烦|帮我|给我|你能不能|能不能|可以|你可以|你|再|那|就|[，, ])*'
+        r'(?:把[^，,。！？!?]{1,30}(?:画成|变成|改成|转成)(?:一[幅张个])?(?:漫画|卡通|插画|素描|油画|水彩)'
+        r'|(?:来|做|画|合成|生成|整)(?:一?[个张幅])?(?:这|那)?(?:[二两三四五六七八九十0-9]+人|他们|她们|我们)(?:的)?(?:同框|合影|合照))', text)
+    if visual_request and re.match(r'(?:形象|风格)?(?:的?(?:方法|教程|意思|做法)|是什么意思|怎么)', text[visual_request.end():]):
+        visual_request = None
+    create = bool(visual_request or re.search(r"(?:生成|绘制|创作|重绘|画一|画个|画只|画张|画幅|画出|画点|画一下|帮.{0,3}画|给.{0,3}画|拍一|拍个|拍张|拍幅|拍下|拍照|自拍)", text)
         or re.search(r"(?:设计|制作|修改|编辑|合成).{0,20}(?:图片|表情|头像|壁纸|海报|图标|logo)", text)
         or re.search(r"(?:p图|修图|抠图|扩图|图生图|文生图|换.{0,3}背景|去掉.{0,6}背景|改成.{0,12}风格|(?:做|整|p)[一张个幅].{0,12}(?:图|头像|表情))", text)
         or re.search(r"(?:generate|draw|paint|create|render).{0,40}(?:image|picture|meme|sticker|cat|portrait|art|photo)", text)
