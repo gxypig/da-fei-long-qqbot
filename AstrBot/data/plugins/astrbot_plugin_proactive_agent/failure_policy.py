@@ -1,15 +1,16 @@
 """A failed optional interjection should not become another interruption."""
 import random
+import re
 from collections import OrderedDict
 
-CASUAL_LINES = (
-    '人家现在不想理你，哼', '这句本龙先欠着', '这回就许我装没看见嘛',
-    '有点累，这条先已读不回啦', '本龙想歇会儿', '今天的嘴皮子申请放假',
-    '已阅，龙爪拒绝打字', '这回我就安静地冒个泡', '这句我先藏尾巴底下',
-)
+CASUAL_LINES = ('唔，让我缓缓', '我歇一下', '今天有点懒，容我发会儿呆')
+TEASING_LINES = ('哼，就不告诉你', '你还挺会逗我', '哼，不理你了')
+QUESTION_LINES = ('这个我得想想', '唔，我一下还真说不准')
+THANKS_LINES = ('不客气呀', '跟我客气什么')
+NIGHT_LINES = ('晚安，好好睡', '早点睡呀')
 GENTLE_LINES = ('别一个人硬扛，先找个信得过的人搭把手', '这事要紧，先让身边能帮上忙的人陪你一下')
 STOP_LINES = ('好，我先安静会儿', '嗯，我收声啦')
-UNBOUND_LINES = ('这句我先欠着', '这回我就安静地冒个泡', '我想歇会儿')
+UNBOUND_LINES = ('我歇一下', '让我缓缓')
 
 
 def failure_reply(plugin, event, state):
@@ -26,9 +27,9 @@ def failure_reply(plugin, event, state):
     if not dragon and (state.get('persona_status') == 'selected' or state.get('persona_prompt')):
         return fallback_text('reply_failure', state)
     mood = state.get('mood')
+    incoming = event.get_message_str() or ''
     if not mood:
         from .dragon_character import _SERIOUS, _STOP
-        incoming = event.get_message_str() or ''
         if _SERIOUS.search(incoming):
             mood = 'serious'
         elif _STOP.search(incoming):
@@ -37,6 +38,14 @@ def failure_reply(plugin, event, state):
         lines = GENTLE_LINES
     elif mood == 'stop':
         lines = STOP_LINES
+    elif re.fullmatch(r'(?:谢谢(?:你|啦|呀|啊)?|多谢(?:啦|了)?)[～~！!。\s]*',incoming.strip()):
+        lines = THANKS_LINES
+    elif re.fullmatch(r'(?:(?:大肥龙|本龙)[，, ]*)?晚安(?:啦|呀|啊)?[～~！!。\s]*',incoming.strip()):
+        lines = NIGHT_LINES
+    elif dragon and re.search(r'逗你|逗你的|故意逗|逗你玩|害羞了吧|被我说中了吧|略略略', incoming):
+        lines = TEASING_LINES
+    elif dragon and re.search(r'怎么|为什么|哪[里个种]|什么意思|是什么|[吗么呢？?][呀啊嘛吧～~！!。\s]*$', incoming):
+        lines = QUESTION_LINES
     else:
         lines = CASUAL_LINES if dragon else UNBOUND_LINES
     bags = getattr(plugin, '_failure_line_bags', None)

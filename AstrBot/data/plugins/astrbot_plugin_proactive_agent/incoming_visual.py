@@ -19,6 +19,7 @@ from astrbot.core.agent.message import TextPart, ImageURLPart
 LOOK = re.compile(r'图里|图中|这张|这个图|这图|看图|截图|图片|帮.{0,5}看|看看这个|这是什么|这啥|什么意思')
 OCR = re.compile(r'文字|写.{0,3}什么|看不清|小字|截图|识别|读.{0,4}(?:图|字)|字幕|报错')
 TOPIC_BREAK = re.compile(r'换个话题|不说这个|先不看|别看了|不用看|再见|拜拜|^[/!]')
+REFERENCE_CAPTION = re.compile(r'\s*(?:[就用按看]*(?:这张|这个|这几张|这只鸟)|参考图|原图)[呀啊了吧。！!\s]*')
 
 
 def detail_views(path, text, remaining=4):
@@ -124,7 +125,7 @@ class IncomingVisual:
             owner,future=waiting
             if not future.done():
                 if row['epoch']!=owner['epoch'] or row['has_quote'] or TOPIC_BREAK.search(row['text']):future.set_result(None)
-                elif row['images'] and not row['text'].strip() and now-owner['at']<=30:
+                elif row['images'] and (not row['text'].strip() or REFERENCE_CAPTION.fullmatch(row['text'])) and now-owner['at']<=30:
                     row['generation_claimed_by']=owner['id']
                     event.set_extra('qqbot_visual_reference_for',owner['id'])
                     future.set_result(row)
@@ -140,6 +141,36 @@ class IncomingVisual:
             if other['has_quote'] or TOPIC_BREAK.search(other['text']):break
             if other['images']:return other
         return None
+
+    async def quoted_originals(self, event, reply):
+        """Resolve an ID-only reply inside the selected conversation."""
+        origin, sender = self.key(event)
+        mid = str(reply.id or '')
+        if not mid:
+            return []
+        for key, rows in self.rows.items():
+            if key[0] != origin:
+                continue
+            for row in reversed(rows):
+                if row['id'] == mid and row['epoch'] == self.epoch(event) and row['images']:
+                    return [row['local'].get(id(c)) or c.path or c.file or c.url for c in row['images']]
+        cache = getattr(self, 'cache', None)
+        if cache:
+            records = await cache.recent(origin, None if ':GroupMessage:' in origin else sender)
+            hits=sorted((r for r in records if str(r['id'])==mid), key=lambda r:r.get('position',0))
+            if hits:return [r['path'] for r in hits]
+        bot=getattr(event,'bot',None)
+        if not bot or not mid.lstrip('-').isdigit():return []
+        try:
+            async with asyncio.timeout(4):
+                original=await bot.call_action('get_msg',message_id=int(mid),self_id=event.get_self_id())
+        except Exception:return []
+        if not isinstance(original,dict) or str(original.get('message_id'))!=mid:return []
+        if ':GroupMessage:' in origin:
+            if str(original.get('group_id',''))!=str(event.get_group_id()):return []
+        elif original.get('message_type')!='private' or str((original.get('sender') or {}).get('user_id'))!=sender:return []
+        return [s['data']['url'] for s in original.get('message',[]) if isinstance(s,dict) and s.get('type')=='image'
+                and str((s.get('data') or {}).get('url','')).startswith(('https://','http://'))][:6]
 
     async def ready_reference(self,row,owner,seconds):
         # Reuse the original normalizer's download instead of racing another
@@ -169,7 +200,7 @@ class IncomingVisual:
         if preceding:return await self.ready_reference(preceding,row,seconds)
         for other in self.rows.get(row['key'],()):
             if other['at']<=row['at']:continue
-            if other['epoch']!=row['epoch'] or other['at']-row['at']>30 or other['has_quote'] or other['text'].strip():return []
+            if other['epoch']!=row['epoch'] or other['at']-row['at']>30 or other['has_quote'] or (other['text'].strip() and not REFERENCE_CAPTION.fullmatch(other['text'])):return []
             if other['images']:
                 return await self.ready_reference(other,row,seconds)
         key=row['key'];future=asyncio.get_running_loop().create_future()
@@ -466,6 +497,8 @@ def install(plugin):
     if original_update:manager.update_conversation=update
     async def clear_context(origin):
         if not active:return
+        if hasattr(service,'web_searches'):
+            service.web_searches=deque((entry for entry in service.web_searches if entry[0]!=origin),maxlen=64)
         for key,(row,future) in list(service.reference_waiters.items()):
             if key[0]==origin:
                 if not future.done():future.set_result(None)
@@ -498,6 +531,7 @@ def install(plugin):
             if not active:return
             await startup
             binding={k:row[k] for k in ('id','sender','time','text')}|{'origin':row['key'][0]} if row and any(c is component for c in row['images']) else None
+            if binding:binding['position']=next(i for i,c in enumerate(row['images']) if c is component)
             path=await cache.retain(component.path or component.file,binding=binding,binding_guard=lambda:not row or
                 row['epoch']==service.epoch(event) and row['time']>max(service.topic_breaks.get(row['key'],0),service.topic_breaks.get((row['key'][0],'*'),0)))
             component.file=component.path=component.url=path

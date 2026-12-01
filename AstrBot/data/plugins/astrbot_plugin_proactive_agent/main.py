@@ -1161,6 +1161,8 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
         if await self.drop_stale_reply(event, response):
             return
         model_started = event.get_extra('qqbot_model_started')
+        from .image_web_reference import remember
+        remember(self,event,getattr(run_context,'messages',()))
         if isinstance(model_started, (float, int)):
             self._audit('model_and_tools', {'elapsed_ms': int((time.monotonic() - model_started) * 1000)})
             event.set_extra('qqbot_model_started', None)

@@ -19,6 +19,7 @@ def image_text(reason,status='failed',animated=False):
       'image_request_too_long':'这次画面要求太多了，拆成两张吧',
       'image_prompt_too_long':'这次画面要求太多了，拆成两张吧',
       'image_reference_missing':'这张参考图读不到了，再发一下原图',
+      'image_web_reference_missing':'没找到能认准的参考图。把你说的那版发我看看？',
       'image_reference_expired':'这张参考图过期了，再发一下原图',
       'gif_not_enabled':'这次没做成会动的，先不给你拿静态图充数',
       'content_rejected':'这次图片没通过检查，没能给你发出来',

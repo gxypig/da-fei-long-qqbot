@@ -87,17 +87,24 @@ async def generate(plugin,provider,event):
         unavailable=0;waited_reference=False
         service=getattr(plugin,'_incoming_visual',None)
         from .image_followup import reset_reference
-        paths=image_spec.reference_paths(event,req,plugin)
-        preceding=service.preceding_reference(event) if service and hasattr(service,'preceding_reference') and image_spec.REFERENCE_CUE.search(text) and not reset_reference(text) else None
+        from . import image_web_reference as web
+        parts=list(getattr(event,'get_messages',lambda:[])())
+        attached=any(type(c).__name__=='Image' for c in parts)
+        quoted=any(type(c).__name__=='Reply' for c in parts)
+        explicit=bool(image_spec.REFERENCE_CUE.search(text) or re.search(r'把(?:这|那)(?:个|只|些|三[个位张]|几[个位张])',text))
+        paths=await image_spec.generation_references(event,req,plugin)
+        preceding=service.preceding_reference(event) if not (attached or quoted) and service and hasattr(service,'preceding_reference') and explicit and not reset_reference(text) else None
         if preceding and service.reference_loading(preceding):
             wait.phase('waiting_reference')
             waited_reference=True
             paths=await service.wait_reference(event)
+        elif preceding and re.search(r'把(?:这|那)(?:只|个鸟)|照着这张',text):
+            paths=await service.ready_reference(preceding,event.get_extra('qqbot_incoming_visual'),1)
         for index,path in enumerate(dict.fromkeys(paths)):
             try:
                 file,uri=await load_reference(path,index);user_files.append(file);user_uris.append(uri)
             except (OSError,ValueError,TimeoutError):unavailable+=1
-        if not user_files and service and not waited_reference and image_spec.REFERENCE_CUE.search(text) and not reset_reference(text):
+        if not user_files and not quoted and not attached and service and not waited_reference and explicit and not web.SEARCH.search(text) and not reset_reference(text):
             wait.phase('waiting_reference')
             for index,path in enumerate(await service.wait_reference(event)):
                 try:
@@ -106,12 +113,31 @@ async def generate(plugin,provider,event):
         planner_views=([canonical_uri] if canonical_uri else [])+user_uris
         wait.phase('planning')
         layout=([{'index':1,'role':'identity'}] if canonical_uri else [])+[{'index':i+1+bool(canonical_uri),'role':'user_reference'} for i in range(len(user_uris))]
+        user_count=len(user_files)
+        prior=[] if reset_reference(text) else web.receipts(plugin,event)
+        if prior:material['此前相关的形象搜索标题']=[r['title'] for r in prior]
         plugin._audit('image_reference_selection',{'available':len(user_uris),'unavailable':unavailable,
-            'reference_expected':bool(image_spec.REFERENCE_CUE.search(text)),'followup':bool(event.get_extra('qqbot_visual_followup_request'))})
+            'reference_expected':bool(attached or quoted or explicit or web.SEARCH.search(text)),'followup':bool(event.get_extra('qqbot_visual_followup_request'))})
         # Intent/extraction is required even when optional post-render review is
         # disabled. It replaces the old extraction call, not an added preflight.
-        plan=image_spec.normalize_plan(await analyze(image_spec.PLAN,{**material,'identity':canonical['description'] if canonical else role_text('image',state)[:6000],
-            'reference_layout':layout,'unavailable_references':unavailable,'caption_style':role_text('image',state)[:1800]},planner_views,planning=True),material,canonical)
+        setup={**material,'identity':canonical['description'] if canonical else role_text('image',state)[:6000],
+            'reference_layout':layout,'unavailable_references':unavailable,'caption_style':role_text('image',state)[:1800]}
+        rules=image_spec.PLAN+'\n'+web.INSTRUCTIONS
+        decision=await analyze(rules,setup,planner_views,planning=True)
+        search_roles=[]
+        if isinstance(decision,dict) and decision.get('intent') in ('image','animation'):
+            if (attached or quoted) and unavailable:
+                raise ValueError('image_reference_missing')
+            needs_original=attached or (not web.SEARCH.search(text) and
+                (quoted and explicit or re.search(r'把(?:这|那)(?:只|个鸟|三个|些)|照着这张',text)))
+            if needs_original and not user_count and not reset_reference(text):
+                raise ValueError('image_reference_missing')
+            decision, chosen = await web.choose(plugin,event,text,decision,prior,setup,planner_views,analyze)
+            for subject,raw,uri in chosen:
+                user_files.append((f'web-ref-{len(search_roles)}.png',raw,'image/png'))
+                user_uris.append(uri)
+                search_roles.append(subject)
+        plan=image_spec.normalize_plan(decision,material,canonical)
         event.set_extra('qqbot_visual_route',plan['intent'])
         if plan['intent']=='none':
             state['visual_intent']='none'
@@ -123,8 +149,10 @@ async def generate(plugin,provider,event):
         base_args={'model':model,'n':1,'size':'auto','quality':'high'}
         if canonical_file and plan['subject_self']:files.append(canonical_file);reference_uris.append(canonical_uri)
         files.extend(user_files);reference_uris.extend(user_uris)
+        render_roles=['identity']*int(bool(canonical_file and plan['subject_self']))+['user_reference']*user_count+['搜索参考：'+q for q in search_roles]
+        if user_files:plan['render_references']=render_roles
         plugin._audit('image_request_plan',{'intent':plan['intent'],'subject_self':plan['subject_self'],'camera_mode':plan['camera_mode'],
-            'user_references':len(user_files),'unavailable_references':unavailable,'render_prompt_chars':len(image_spec.prompt(plan))})
+            'user_references':user_count,'search_references':len(search_roles),'unavailable_references':unavailable,'render_prompt_chars':len(image_spec.prompt(plan))})
         async def request(frames,failures):
             args={**base_args,'prompt':image_spec.prompt(plan,frames,failures),'output_format':'gif' if animated and not frames else 'png'}
             if frames:args['size']='1536x1024'
@@ -163,7 +191,7 @@ async def generate(plugin,provider,event):
                 preview=await asyncio.to_thread(sample_sheet,data) if animated and not frames else data
                 views=['data:image/png;base64,'+base64.b64encode(preview).decode()]
                 views.extend(reference_uris)
-                layout=([{'index':2,'role':'identity'}] if canonical and plan['subject_self'] else [])+[{'index':i+2+bool(canonical and plan['subject_self']),'role':'user_reference'} for i in range(len(user_uris))]
+                layout=[{'index':i+2,'role':role} for i,role in enumerate(render_roles)]
                 verdict=await analyze(image_spec.VERIFY,{**plan,'reference_layout':layout,'format':'frames_sheet' if frames else 'native_gif' if animated else 'static'},views)
                 passed=all(verdict.get(k) is True for k in ('pass','identity_ok','requirements_ok','camera_ok','motion_ok'))
                 if not passed:

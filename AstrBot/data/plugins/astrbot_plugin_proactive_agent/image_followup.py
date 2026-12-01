@@ -85,6 +85,10 @@ def continuation(event,req,plugin=None):
     text=str(event.get_message_str() or '').strip()
     if not text or len(text)>180:return False
     amendment=bool(AMEND.search(text) or CHANGE.fullmatch(text) and not FOLLOWUP.fullmatch(text))
+    if re.fullmatch(r'(?:那|好|行|可以|你|就|先|去|[，, ])*(?:搜|查)(?:一搜|一查|一下|搜|查)?(?:吧|呀|呗)?[。！! ]*',text):
+        past=history_tail(event,req)
+        latest=next((v for role,v in past if role=='assistant'),'')
+        amendment=bool(re.search(r'(?:搜|查|找).{0,15}(?:参考图|立绘|造型|形象)',latest))
     if TOPIC_END.search(text) or (STOP.search(text) and not amendment):return False
     if re.search(r'^(?:为什么|怎么|如何)|(?:怎么|如何).{0,8}(?:拍|录|制作)|(?:好了|完成了|拍了|录了)(?:没|吗)|拍一拍|拍桌子|拍马屁|拍卖',text):return False
     if not (repeated_confirmation(event) or amendment):return False
