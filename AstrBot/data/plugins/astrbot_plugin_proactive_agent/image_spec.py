@@ -146,9 +146,12 @@ def followup_request(event,req):
         if isinstance(value,list):value=' '.join(p.get('text','') for p in value if p.get('type')=='text')
         return re.sub(r'<system_reminder>.*?</system_reminder>','',str(value),flags=re.S).strip()
     resumable=('这张动作参考图现在读不到了，再发一下原图','这次整理画面要求时连接中断','这次整理画面要求超时')
-    if not history or history[-1].get('role')!='assistant' or not any(s in text(history[-1]) for s in resumable):return None
+    from .image_notice import REFERENCES,notice_in_history,stops_repeat
+    if not history or history[-1].get('role')!='assistant':return None
+    last=text(history[-1])
+    if not (any(s in last for s in resumable) or notice_in_history(last,REFERENCES)):return None
     for message in reversed(history[-8:-1]):
-        if message.get('role')=='assistant' and re.search(r'内容审核|图片服务拒绝|无法确认服务端',text(message)):return None
+        if message.get('role')=='assistant' and (re.search(r'内容审核|图片服务拒绝|无法确认服务端',text(message)) or stops_repeat(text(message))):return None
         if message.get('role')!='user':continue
         if not same_speaker(event,message.get('content','')):return None
         value=text(message)

@@ -48,6 +48,13 @@ def failure_reply(plugin, event, state):
         lines = QUESTION_LINES
     else:
         lines = CASUAL_LINES if dragon else UNBOUND_LINES
+    return rotating_line(plugin,event,lines,'qqbot_failure_line')
+
+
+def rotating_line(plugin,event,lines,cache_key):
+    cached=event.get_extra(cache_key)
+    if isinstance(cached,str) and cached in lines:
+        return cached
     bags = getattr(plugin, '_failure_line_bags', None)
     if bags is None:
         bags = plugin._failure_line_bags = OrderedDict()
@@ -62,7 +69,7 @@ def failure_reply(plugin, event, state):
     bags[key] = (line, bag)
     if len(bags) > 256:
         bags.popitem(last=False)
-    event.set_extra('qqbot_failure_line', line)
+    event.set_extra(cache_key, line)
     return line
 
 

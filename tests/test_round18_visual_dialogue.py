@@ -117,7 +117,8 @@ class Routing(unittest.IsolatedAsyncioTestCase):
             restore=install(self.plugin)
             try:
                 task=asyncio.create_task(invoke(first));await started.wait()
-                answer=await invoke(second);self.assertIn('处理中',answer.completion_text);self.assertEqual(generation.call_count,1)
+                from data.plugins.astrbot_plugin_proactive_agent.image_notice import BUSY
+                answer=await invoke(second);self.assertIn(answer.completion_text,BUSY);self.assertEqual(generation.call_count,1)
                 release.set();await task
                 # Once the old request has finished, new explicit edits still run.
                 edited=event('这段视频换成蓝裙');edited.set_extra('qqbot_generation_request',request(pending()))
@@ -134,7 +135,8 @@ class Routing(unittest.IsolatedAsyncioTestCase):
         restore=install(self.plugin);token=current_job.set(SimpleNamespace(event=e))
         try:
             result=await Provider._query(self.provider,{})
-            self.assertIn('处理中',result.completion_text);self.provider.text_chat.assert_not_awaited();self.create.assert_not_awaited()
+            from data.plugins.astrbot_plugin_proactive_agent.image_notice import BUSY
+            self.assertIn(result.completion_text,BUSY);self.provider.text_chat.assert_not_awaited();self.create.assert_not_awaited()
             # Re-entering a completed event must retain its own artwork even
             # when a newer edit is still awaiting review or delivery.
             cached=base.llm({'completed':'original artwork'})

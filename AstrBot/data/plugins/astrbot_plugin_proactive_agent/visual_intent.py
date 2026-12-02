@@ -44,7 +44,9 @@ def generation_kind(text):
     if visual_request and re.match(r'(?:形象|风格)?(?:的?(?:方法|教程|意思|做法)|是什么意思|怎么)', text[visual_request.end():]):
         visual_request = None
     search_then_draw = re.search(r'^(?:请|帮我|你|先|去)*(?:搜|查|上网找).{1,60}(?:再|然后|照着|照图|按图)(?:给我|帮我)?画',text)
-    create = bool(visual_request or search_then_draw or re.search(r"(?:生成|绘制|创作|重绘|画一|画个|画只|画张|画幅|画出|画点|画一下|帮.{0,3}画|给.{0,3}画|拍一|拍个|拍张|拍幅|拍下|拍照|自拍)", text)
+    portrait_request = re.match(r'^(?:给我|麻烦|请)?发(?:一?张)?你(?:和|跟).{1,24}的.{0,6}(?:合影|合照|照)',text)
+    if re.search(r'刚才|之前|以前|旧|上次|现成|重发|转发',text):portrait_request=None
+    create = bool(visual_request or search_then_draw or portrait_request or re.search(r"(?:生成|绘制|创作|重绘|画一|画个|画只|画张|画幅|画出|画点|画一下|帮.{0,3}画|给.{0,3}画|拍一|拍个|拍张|拍幅|拍下|拍照|自拍)", text)
         or re.search(r"(?:设计|制作|修改|编辑|合成).{0,20}(?:图片|表情|头像|壁纸|海报|图标|logo)", text)
         or re.search(r"(?:p图|修图|抠图|扩图|图生图|文生图|换.{0,3}背景|去掉.{0,6}背景|改成.{0,12}风格|(?:做|整|p)[一张个幅].{0,12}(?:图|头像|表情))", text)
         or re.search(r"(?:generate|draw|paint|create|render).{0,40}(?:image|picture|meme|sticker|cat|portrait|art|photo)", text)

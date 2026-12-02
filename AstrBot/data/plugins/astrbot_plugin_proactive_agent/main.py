@@ -1181,6 +1181,12 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
             state['generated_media']=details
         from .send_checks import own_style,issues
         raw=response.completion_text or ''
+        from .image_notice import chat_notice
+        notice=chat_notice(self,event,response,raw,mode)
+        if notice:
+            response.qqbot_status_receipt=notice
+            apply_status_receipt(self,event,run_context,response)
+            return
         exchanges=getattr(self,'_exchanges',None)
         if exchanges:
             raw,decision=exchanges.parse(event,raw)
@@ -1292,6 +1298,13 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
                 checked,fast=await self.review_with_pending_prediction(event,draft,reasons=reasons,
                     recent=recent,mode=mode,media=media,prior_replies=prior_replies[-3:],state=state,used_tools=used_tools)
                 if getattr(self, '_work', None): self._work.mark(event, 'review_done')
+            from .image_notice import chat_notice
+            notice=chat_notice(self,event,response,checked,mode)
+            if notice:
+                if not await self.drop_stale_reply(event,response):
+                    response.qqbot_status_receipt=notice
+                    apply_status_receipt(self,event,run_context,response)
+                return
             if fast:
                 self._prediction_stats['fast_passed'] += 1
                 event.set_extra('qqbot_send_path','prediction_direct')

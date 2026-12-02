@@ -273,7 +273,8 @@ def install(plugin):
             from .image_followup import repeated_confirmation,completed_execution
             if repeated_confirmation(event) and active_for(event):
                 from astrbot.core.provider.entities import LLMResponse
-                message='这次拍摄还在处理中，还没有可发送的新画面'
+                from .image_notice import image_text
+                message=image_text('in_progress',plugin=plugin,event=event)
                 response=LLMResponse(role='assistant',completion_text=message)
                 response.qqbot_status_receipt=message
                 event.set_extra('qqbot_image_api_result',response)
@@ -328,7 +329,7 @@ def install(plugin):
             category=detail[0] if detail else 'gif_not_enabled' if unsupported else reason
             tool_record(event,'image_generation','unknown' if outcome=='unknown' else 'failed',category,
                         operation='generation',delivery='not_confirmed')
-            message=image_text(category,outcome,animated)
+            message=image_text(category,outcome,animated,plugin=plugin,event=event)
             response=LLMResponse(role='assistant',completion_text=message)
             response.qqbot_status_receipt=message
         event.set_extra('qqbot_image_api_result',response);return response
