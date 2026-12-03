@@ -20,6 +20,15 @@ _PROVIDER_DUMP=re.compile(r'All chat models failed:|(?:BadRequestError|APIConnec
 def digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,default=str).encode()).hexdigest()
 
+# Exact unrelated trailers observed on otherwise complete short provider replies.
+# Leave names, sourced material, explicit discussions and verbatim requests intact.
+_STRAY_TRAILER=re.compile(r'(?:热这里只有精品|高清毛片|彩票网址|[ \t]+(?:体彩|久久精品))\s*$')
+_TRAILER_TOPIC=re.compile(r'彩票|体彩|福彩|博彩|赌球|开奖|中奖|赌注|色情|成人|毛片|色情片|片名|网站|广告|标题|原文|引用|逐字|复述|后缀|乱码|词条|视频|链接|网址|https?://')
+TRAILER_ISSUE='句末夹带与本轮无关的广告残片，按原问题完整作答，保留相关专名与引文'
+
+def check_chat_trailers(incoming,recent):
+    return not _TRAILER_TOPIC.search('\n'.join([incoming,*map(str,recent)]))
+
 def verbatim_request(text):
     """Only explicitly delimited source. Ambiguous requests retain normal handling."""
     raw=re.sub(r'^\s*(?:@\d+\s*)+','',text or '')
@@ -60,6 +69,10 @@ def issues(text,*,state=None,mode='chat',media=0):
     from .style_presets import strict,modern_prose,CLASSICAL_ISSUE
     if mode!='management' and strict(state) and modern_prose(text):
         out.append(CLASSICAL_ISSUE)
+    if mode=='chat' and not media and state.get('check_chat_trailers') and state.get('verbatim_text') is None:
+        tail=_STRAY_TRAILER.search(own)
+        if tail and not _TRAILER_TOPIC.search(own[:tail.start()]):
+            out.append(TRAILER_ISSUE)
     if mode!='management' and not state.get('verbatim_text') and not state.get('quoted_error_requested') and _PROVIDER_DUMP.search(own):
         out.append('internal_error_or_control_payload')
     for word in state.get('self_banned_phrases',[]):

@@ -5,6 +5,7 @@ Unknown providers/models and explicit user overrides retain their original path.
 """
 import copy
 import re
+from .chat_lane import supports_low_reasoning
 
 
 class AuxiliaryLane:
@@ -17,9 +18,10 @@ class AuxiliaryLane:
         config = getattr(provider, 'provider_config', {})
         extra = config.get('custom_extra_body') or {}
         model = str(config.get('model') or '')
-        key = (id(provider), model)
+        key = (config.get('provider_source_id') or config.get('api_base') or id(provider), model)
         supported = (isinstance(provider, ProviderOpenAIOfficial)
-                     and re.fullmatch(r'gpt-(?:5\.[1-9]|6(?:\.[0-9]+)?)(?:[-.][a-zA-Z0-9.-]+)?', model)
+                     and supports_low_reasoning(model)
+                     and isinstance(extra,dict)
                      and not any(k in extra for k in ('reasoning', 'reasoning_effort', 'think', 'thinking'))
                      and key not in self.unsupported)
         if not supported:

@@ -41,6 +41,26 @@ PREFIXES = {
 
 
 class IdleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_confirmed_exact_review_can_be_reused_only_for_that_job_and_preset(self):
+        job=SimpleNamespace(id='job',sends=['out'])
+        record={'task_id':'job','persona_version':'v:style','result':'passed','independent_review':True,'approved':'吾喜雨'}
+        sent={'state':'confirmed','text':'吾喜雨','review_id':'review'}
+        ledger=SimpleNamespace(store=SimpleNamespace(rows={'out':sent}),
+            review_history=SimpleNamespace(store=SimpleNamespace(rows={'review':record})))
+        self.assertTrue(idle._reviewed_delivery(job,ledger,'吾喜雨','v:style'))
+        self.assertFalse(idle._reviewed_delivery(job,ledger,'吾喜晴','v:style'))
+        self.assertFalse(idle._reviewed_delivery(job,ledger,'吾喜雨','v:other'))
+        for key,value in [('task_id','other'),('independent_review',False),('approved','旧草稿')]:
+            with patch.dict(record,{key:value}):
+                self.assertFalse(idle._reviewed_delivery(job,ledger,'吾喜雨','v:style'))
+        with patch.dict(sent,state='unknown'):
+            self.assertFalse(idle._reviewed_delivery(job,ledger,'吾喜雨','v:style'))
+        state={'persona_language':'classical','persona_preset':'classical','persona_variants':{'review':'基础口语'},
+               'persona_runtime_views':{'chat':'吾喜雨','review':'严格文言','image':'不需要'}}
+        snapshot=self.s._case('吾喜雨',[],'test',state)['character']
+        self.assertEqual(snapshot['persona_variants'],{'chat':'吾喜雨','review':'严格文言'})
+        self.assertEqual(snapshot['persona_language'],'classical')
+
     async def test_source_revoke_removes_only_source_isolation_and_keeps_other_reasons(self):
         now=time.time()
         with self.s._db:

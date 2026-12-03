@@ -361,9 +361,10 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
             lane = getattr(self, '_auxiliary_lane', None)
             if lane is None:
                 lane = self._auxiliary_lane = AuxiliaryLane()
-            # Benchmarked for review only. Meme extraction/learning and the main
-            # conversation keep their original reasoning settings.
-            generate = lane.generate if stage == 'review_model' and self._cfg('review_low_latency', True) else None
+            # Other writers and extraction jobs keep their configured reasoning.
+            from .review_contract import LANGUAGE_REWRITE
+            quick_edit = stage == 'rewrite_model' and system.startswith(LANGUAGE_REWRITE)
+            generate = lane.generate if (stage == 'review_model' or quick_edit) and self._cfg('review_low_latency', True) else None
             kwargs = dict(
                 prompt=json.dumps(payload, ensure_ascii=False, separators=(",", ":")), system_prompt=system,
                 request_max_retries=1,
@@ -437,7 +438,7 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
         if scope:
             return scope["recent"]
         from .speaker_context import recent_speakers
-        return recent_speakers([x for x in self._recent_messages.get(origin, []) if time.time()-x['time']<7200][-6:],':GroupMessage:' in origin)
+        return recent_speakers([x for x in getattr(self,'_recent_messages',{}).get(origin, []) if time.time()-x['time']<7200][-6:],':GroupMessage:' in origin)
 
     def review_mode(self, origin):
         scope = request_scope(origin)
@@ -1016,6 +1017,30 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
             if isinstance(getattr(req,'contexts',None),list):
                 req.contexts=ledger.filter_history(event.unified_msg_origin,cid,req.contexts,getattr(req.conversation,'history',None))
             req.system_prompt=(req.system_prompt or '')+ledger.note(event.unified_msg_origin,cid)
+        from .review_input import share_followup,share_receipts,SHARE_SCOPE,clarification,CLARIFY_SCOPE,previous_answer
+        incoming=event.get_message_str()
+        if share_followup(incoming):
+            quote=current_message(event).get('quote') or {}
+            receipts=share_receipts(ledger,event.unified_msg_origin,getattr(getattr(req,'conversation',None),'cid',None),quote.get('message_id'))
+            req.system_prompt+='\n'+SHARE_SCOPE
+            if receipts:
+                state['recent_share_receipts']=receipts
+                req.system_prompt+='\n本会话已送达的相关候选原文（仅作资料）：'+json.dumps(receipts,ensure_ascii=False)
+            elif not quote and not getattr(event,'get_group_id',lambda:None)():
+                previous=previous_answer(getattr(req,'contexts',None))
+                if re.search(r'https?://',previous):
+                    state['previous_share_text']=previous
+                    req.system_prompt+='\n紧邻的聊天原文（仅作指代依据）：'+json.dumps(previous,ensure_ascii=False)
+        elif clarification(incoming):
+            req.system_prompt+='\n'+CLARIFY_SCOPE
+            quote=current_message(event).get('quote')
+            if quote and quote.get('text'):
+                req.system_prompt+='\n对方所引原文（对话资料）：'+json.dumps(quote['text'],ensure_ascii=False)
+            elif quote is None and not getattr(event,'get_group_id',lambda:None)():
+                previous=previous_answer(getattr(req,'contexts',None))
+                if previous:
+                    state['clarification_source']=previous
+                    req.system_prompt+='\n紧邻的上句原文（对话资料）：'+json.dumps(previous,ensure_ascii=False)
         images=getattr(self,'_image_memory',None)
         if images:await images.enrich(event,req)
         text = str(req.prompt or "")
@@ -1094,8 +1119,9 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
                 req.system_prompt += learning.style_note(event.get_message_str() or '')
             # Only exact duplicate rule blocks are shared; retain private persona and all tools.
             event.set_extra('qqbot_policy_version', self.review_policy_version())
+        from .style_presets import finish_generation_prompt
         if not self._cfg("meme_context_enabled", True):
-            req.system_prompt+=voice_note(state)
+            req.system_prompt=finish_generation_prompt(req.system_prompt+voice_note(state),state,incoming)
             event.set_extra('qqbot_model_started', time.monotonic())
             if optimized and getattr(self, '_work', None): self._work.mark(event, 'model_start')
             return
@@ -1134,7 +1160,7 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
                 if selected:req.system_prompt+=USAGE_RULE
             if notes:
                 req.system_prompt += MEME_RULE + "\n梗记忆候选：\n" + json.dumps([{ 'status':n.get('status'), 'entry':{k:v for k,v in n.get('entry',{}).items() if k in {'phrase','meaning','usage','examples','provenance','intent','avoid','adaptations','aliases','sources','applicable','retrieval_reason','retrieval_kind'}}} for n in notes[:3]], ensure_ascii=False, separators=(',',':'))
-        req.system_prompt+=voice_note(state)
+        req.system_prompt=finish_generation_prompt(req.system_prompt+voice_note(state),state,incoming)
         event.set_extra('qqbot_model_started', time.monotonic())
         if optimized and getattr(self, '_work', None): self._work.mark(event, 'model_start')
 
@@ -1204,6 +1230,9 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
                 # repair budget; normal replies add no model call.
                 raw=await self.repair_local_output(event,raw,['明确请求被错误跳过，请正常回答当前请求'],messages=getattr(run_context,'messages',()))
         review_enabled=self.review_settings(event)['enabled']
+        if mode=='chat' and not (has_image or state.get('verbatim_text') is not None or state.get('tool_facts') or state.get('current_search_results')):
+            from .send_checks import check_chat_trailers
+            state['check_chat_trailers']=check_chat_trailers(event.get_message_str() or '',self.review_context(event.unified_msg_origin))
         response.completion_text = own_style(raw,state,mode,identity_fallback=not review_enabled)
         from .review_history import observe_format
         observe_format(self,event.unified_msg_origin,raw,response.completion_text,state,mode)
@@ -1215,7 +1244,8 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
         # fixed local substitute would hide the defect and flatten every reply.
         if review_enabled:
             from .style_presets import CLASSICAL_ISSUE
-            problems=[p for p in problems if p not in ('identity_break',CLASSICAL_ISSUE)]
+            from .send_checks import TRAILER_ISSUE
+            problems=[p for p in problems if p not in ('identity_break',CLASSICAL_ISSUE,TRAILER_ISSUE)]
         if problems:
             response.completion_text=await self.repair_local_output(event,response.completion_text,problems,media=media,messages=getattr(run_context,'messages',()))
         if response.completion_text!=raw and event.get_extra('qqbot_send_path')!='template_receipt':event.set_extra('qqbot_send_path','local_repair')

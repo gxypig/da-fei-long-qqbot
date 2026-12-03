@@ -12,7 +12,11 @@ def simple_chat(text, state):
 
 
 _REASONING_KEYS = {'reasoning', 'reasoning_effort', 'think', 'thinking'}
-_SUPPORTED = re.compile(r'gpt-(?:5\.[1-9]|6(?:\.[0-9]+)?)(?:[-.][a-zA-Z0-9.-]+)?')
+_SUPPORTED = re.compile(r'(?:codex/)?gpt-(?:5\.[1-9]|6(?:\.[0-9]+)?)(?:[-.][a-zA-Z0-9.-]+)?')
+
+
+def supports_low_reasoning(model):
+    return bool(_SUPPORTED.fullmatch(str(model or '')))
 
 
 def _marked_payload(payloads):
@@ -57,6 +61,7 @@ def install_chat_lane(cfg, audit=None):
     previous = ProviderOpenAIOfficial._query
     previous_stream = ProviderOpenAIOfficial._query_stream
     unsupported = set()
+    unsupported_final_role = set()
 
     def prepare(provider, payloads):
         config = provider.provider_config
@@ -68,7 +73,7 @@ def install_chat_lane(cfg, audit=None):
         key = (str(config.get('provider_source_id') or config.get('api_base') or ''), model)
         nested = payloads.get('extra_body') or {}
         eligible = (cfg('chat_low_latency', False) and marked
-                    and _SUPPORTED.fullmatch(model)
+                    and supports_low_reasoning(model)
                     and isinstance(extra, dict)
                     and not _REASONING_KEYS.intersection(extra)
                     and not _REASONING_KEYS.intersection(payloads)
@@ -90,29 +95,52 @@ def install_chat_lane(cfg, audit=None):
         return (getattr(exc, 'status_code', None) in (400, 422)
                 and re.search(r'reasoning[_ .-]?effort', str(exc), re.I))
 
+    def with_final_role(cleaned,key):
+        messages=cleaned.get('messages') or []
+        if (key in unsupported_final_role or not key[1].startswith('codex/') or not supports_low_reasoning(key[1])
+                or not messages or messages[-1].get('role')!='user' or not _current_text_turn(messages)):
+            return cleaned
+        from .style_presets import final_language_instruction
+        note=final_language_instruction(messages)
+        if not note:
+            return cleaned
+        return {**cleaned,'messages':[*messages,{'role':'developer','content':note}]}
+
+    def recover(exc,provider,lane,original,wire,key):
+        if (wire is not original and getattr(exc,'status_code',None) in (400,422)
+                and re.search(r'\bdeveloper\b|(?:last|final) (?:message|role|turn).{0,90}(?:user|assistant)',str(exc),re.I)):
+            unsupported_final_role.add(key)
+            return lane,original
+        if lane is not provider and rejected(exc):
+            unsupported.add(key)
+            return provider,wire
+        return None
+
     async def query(provider, payloads, tools, **kwargs):
         lane, cleaned, key = prepare(provider, payloads)
-        try:
-            return await previous(lane, copy.deepcopy(cleaned), tools, **kwargs)
-        except Exception as exc:
-            if lane is provider or not rejected(exc):
-                raise
-            unsupported.add(key)
-            return await previous(provider, copy.deepcopy(cleaned), tools, **kwargs)
+        wire=with_final_role(cleaned,key)
+        while True:
+            try:
+                return await previous(lane, copy.deepcopy(wire), tools, **kwargs)
+            except Exception as exc:
+                recovered=recover(exc,provider,lane,cleaned,wire,key)
+                if recovered is None:raise
+                lane,wire=recovered
 
     async def query_stream(provider, payloads, tools, **kwargs):
         lane, cleaned, key = prepare(provider, payloads)
+        wire=with_final_role(cleaned,key)
         emitted = False
-        try:
-            async for response in previous_stream(lane, copy.deepcopy(cleaned), tools, **kwargs):
-                emitted = True
-                yield response
-        except Exception as exc:
-            if emitted or lane is provider or not rejected(exc):
-                raise
-            unsupported.add(key)
-            async for response in previous_stream(provider, copy.deepcopy(cleaned), tools, **kwargs):
-                yield response
+        while True:
+            try:
+                async for response in previous_stream(lane, copy.deepcopy(wire), tools, **kwargs):
+                    emitted = True
+                    yield response
+                return
+            except Exception as exc:
+                recovered=None if emitted else recover(exc,provider,lane,cleaned,wire,key)
+                if recovered is None:raise
+                lane,wire=recovered
 
     ProviderOpenAIOfficial._query = query
     ProviderOpenAIOfficial._query_stream = query_stream

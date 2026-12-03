@@ -74,8 +74,9 @@ def fallback_text(kind,state=None,**values):
     template=state.get('persona_fallbacks',{}).get(kind,FALLBACKS[kind])
     return template.replace('{title}',str(values.get('title',''))[:60])
 
-def review_persona(state):
-    text=role_text('review',state)
+def review_persona(state, *, plain_chat=False):
+    text=state.get('persona_chat_review') if plain_chat else None
+    text=text or role_text('review',state)
     return ('\n本轮固定人格版本（性格唯一依据）：\n'+text if text else '')+PRIORITY
 
 async def bind_persona(plugin,event,req,state):

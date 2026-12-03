@@ -9,6 +9,65 @@ REVIEW = '以人物设定和当前交流判断候选是否合宜。尊重自然�
 CLASSIC = '''角色所言皆用通顺文言，依原有身份、性情与亲疏措辞。使用相应的句法、虚词和省略，不在白话末尾简单加古语助词。专名、链接、数字与要求照录的文字保持原貌。'''
 CLASSIC_REVIEW = '逐句核对角色自己的发言是否通顺文言。发现白话句式即按事实与角色语气重写，勿仅更换人称或句尾。只有有出处的原话才能保留原文，不许给自己的白话加引号蒙混。成品配文、分享和主动开口同此。'
 
+CLASSIC_CASUAL = '语可半途而止，可分行、略逗号；自述不用句号，问叹随情。可附和、复言、旁及他事，不必续题；好恶自陈，勿以私意为实据。未明则直言未晓，寻常闲谈可简应或默然。'
+CLASSIC_OUTPUT = '本轮只写通顺的浅近文言。既成之事可用「已、矣」，好恶用「好、喜、恶」，领属可用「之」或省略。莫沿用口语的「……了、……的」或只把我改成吾。旧话与下例只取其意，另择合宜措辞。'
+_CLASSIC_EXAMPLES = {
+    'clarify':'释前句，保留所指与缘由，用更浅的文言。如前言“行期未卜”，问何意，可答“何日启行，尚未定也”',
+    'share':'问先前所发，依眼前资料径答。如有书评及链接，可答“方才所寄，乃评书之文”。对方若只问所发何物，答明即止',
+    'preference':'问取舍，先择其一，再给自己的缘由。如问舟行与徒步，可答“吾宁乘舟，爱其临水也”',
+    'attitude':'对方在辨褒贬、玩笑或真心，直言自己前一句的态度。如问是否戏言，可曰“吾言出于诚，岂戏汝哉”',
+    'correction':'对方更正所指，认清新所指即可。如误指左右，可曰“原指其左，吾误会矣”',
+    'chat':'闲叙贵自然。受赞可曰“君颇有眼力”，戏问可曰“何人授汝此计”；毋照抄例句',
+}
+
+
+def finish_generation_prompt(prompt, state, incoming=''):
+    if not strict(state):
+        return prompt
+    from .chat_lane import simple_chat
+    from .review_input import clarification,share_followup
+    if (not simple_chat(incoming or '',state) or state.get('tool_facts') or state.get('generated_media')
+            or state.get('current_search_results') or state.get('voice_requested')):
+        return prompt+'\n本轮自述用浅近文言，专名、引文与具体步骤务求准确，依事而答。'
+    if share_followup(incoming):
+        scene='share'
+    elif clarification(incoming):
+        scene='clarify'
+    elif re.search(r'夸|损我|讽刺|挖苦|开玩笑|是认真的',incoming or ''):
+        scene='attitude'
+    elif re.search(r'我说的是|你[看听记]错|你[看听]成',incoming or ''):
+        scene='correction'
+    elif re.search(r'喜欢|偏爱|更爱|哪个好|哪个.{0,3}好|还是|去哪儿|去哪看',incoming or ''):
+        scene='preference'
+    else:
+        scene='chat'
+    note=CLASSIC_OUTPUT+_CLASSIC_EXAMPLES[scene]
+    from .persona_authority import _bound
+    pinned=_bound.get() or {}
+    if pinned.get('persona_version') and pinned['persona_version']==state.get('persona_version'):
+        _bound.set({**pinned,'persona_generation_scene':scene})
+    return prompt+'\n'+note
+
+
+def final_language_instruction(messages):
+    """Only replay program-owned wording from the pinned preset, never copy a source or chat turn."""
+    from .persona_authority import _bound
+    pinned=_bound.get() or {}
+    example=_CLASSIC_EXAMPLES.get(pinned.get('persona_generation_scene'))
+    if not strict(pinned) or not example:
+        return ''
+    note=CLASSIC_OUTPUT+example
+    for message in messages:
+        if message.get('role')!='system':
+            continue
+        content=message.get('content')
+        parts=[content] if isinstance(content,str) else []
+        if isinstance(content,list):
+            parts=[part.get('text') for part in content if isinstance(part,dict) and part.get('type') in ('text','input_text')]
+        if any(isinstance(text,str) and note in text for text in parts):
+            return '依照当前会话选定的文体作答。'+note
+    return ''
+
 def defaults():
     items = {}
     for key, name, language in [('daily', '日常表达', 'natural'), ('classical', '文言表达', 'classical')]:
@@ -126,7 +185,12 @@ def bind(base, key, preset):
         state.update(binding_projection(master, {}), persona_prompt=master,
                      persona_variants=dict.fromkeys(PURPOSES, master))
     classical = preset['language'] == 'classical'
-    rule = '【当前预设的表达约定】\n' + preset['expression']
+    expression = preset['expression']
+    if classical and expression == CASUAL:
+        # Existing built-in presets used the same colloquial examples in both languages.
+        # Preserve edited text verbatim; render the stock behaviours in the selected register.
+        expression = CLASSIC_CASUAL
+    rule = '【当前预设的表达约定】\n' + expression
     review = '【当前预设的审阅约定】\n' + preset['review']
     fallback = FALLBACKS if preset['character'] else state.get('persona_fallbacks', FALLBACKS)
     if classical:
@@ -140,9 +204,24 @@ def bind(base, key, preset):
         parts = [shared_views.get(purpose), rule, preset.get('scenes', {}).get(purpose)]
         if purpose == 'review':
             parts.append(review)
+        elif purpose == 'chat' and preset['review']:
+            parts.append('【首稿的表达尺度】只取下列约定中对成文的要求。审阅步骤、字段或判词留给编辑；发言只给正文。\n'+preset['review'])
         views[purpose] = '\n'.join(part for part in parts if part)
     state.update(persona_runtime_views=views, persona_preset=key, persona_language=preset['language'],
-                 persona_centralized=True, persona_version=base['persona_version'] + ':' + fingerprint([key, preset])[:16])
+                 persona_centralized=True, persona_version=base['persona_version'] + ':' + fingerprint([2, key, preset])[:16])
+    if classical:
+        # Chat review does not need the master sections dedicated exclusively
+        # to Bilibili and public posts. Keep review-only and unknown sections,
+        # all custom scene additions, and legacy unstructured adapters intact.
+        text=shared_views.get('review','')
+        master=state['persona_prompt']
+        blocks=state.get('persona_scope_map') or []
+        review_blocks=[b for b in blocks if 'review' in b['purposes']]
+        source=''.join(master[b['start']:b['end']] for b in review_blocks)
+        if source and text.startswith(source):
+            retained=''.join(master[b['start']:b['end']] for b in review_blocks
+                             if 'chat' in b['purposes'] or b['purposes']==['review'])
+            state['persona_chat_review']=retained+views['review'][len(source):]
     overrides = preset.get('fallbacks', {})
     state['persona_fallbacks'] = {**fallback, **overrides}
     if 'reply_failure' in overrides:
@@ -155,7 +234,7 @@ CLASSICAL_ISSUE='依当前预设将自述逐句改为文言，保留事实、专
 def strict(state):
     return bool(state and state.get('persona_language')=='classical' and state.get('verbatim_text') is None)
 
-_MODERN=re.compile(r'这个|那个|你们|我们|他们|什么|怎么|可以帮|已经|这次|没法|没看懂|我觉得|不知道|好吧|不错哦|[啦嘛呗哒]|[吗呢](?:[？?！!\s]|$)')
+_MODERN=re.compile(r'这个|那个|你们|我们|他们|什么|怎么|可以帮|已经|这次|没法|没看懂|我觉得|不知道|好吧|不错哦|就是说|(?:吾|我|不|更)喜欢|发的是|分享了|[啦嘛呗哒]|[吗呢](?:[？?！!\s]|$)')
 def modern_prose(text):
     from .send_checks import _QUOTES
     own=re.sub(r'https?://\S+|《[^》]*》|\u0060[^\u0060]*\u0060','',_QUOTES.sub('',text))

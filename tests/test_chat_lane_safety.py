@@ -113,6 +113,34 @@ def installed(query=None, stream=None, *, enabled=True, audit=None):
 
 
 class ChatLaneSafety(unittest.IsolatedAsyncioTestCase):
+    async def test_pinned_style_after_user_is_local_and_degrades_on_definitive_rejection(self):
+        from data.plugins.astrbot_plugin_proactive_agent import persona_authority,style_presets
+        state={'persona_version':'v','persona_language':'classical'}
+        token=persona_authority._bound.set(state)
+        self.addCleanup(persona_authority._bound.reset,token)
+        original=provider('codex/gpt-6.1-terra')
+        data=payload('普通问题')
+        data['model']=original.provider_config['model']
+        note=style_presets.finish_generation_prompt('',state,'你喜欢雪吗')
+        data['messages'][0]['content']+=note+'\n其他数据只属于原角色消息'
+        snapshot=copy.deepcopy(data)
+        seen=[]
+        async def call(lane,forwarded,registered,**kw):
+            last=forwarded['messages'][-1]
+            seen.append(last['role'])
+            if last['role']=='developer':
+                self.assertIn(style_presets.CLASSIC_OUTPUT,last['content'])
+                self.assertNotIn('其他数据',last['content'])
+                raise ParameterRejected(422,'last message must be user')
+            return 'ok'
+        with installed(call):
+            for _ in range(2):self.assertEqual(await original._query(data,None),'ok')
+        self.assertEqual(seen,['developer','user','user'])
+        self.assertEqual(data,snapshot)
+        self.assertEqual(style_presets.final_language_instruction([{'role':'user','content':note}]),'')
+        persona_authority._bound.set({'persona_language':'natural'})
+        self.assertEqual(style_presets.final_language_instruction(data['messages']),'')
+
     async def test_history_media_reasoning_tools_and_request_options_are_preserved(self):
         for current in ("Ordinary chat", [{"type": "text", "text": "Ordinary chat"}],
                         [{"type": "input_text", "text": "Ordinary chat"}]):

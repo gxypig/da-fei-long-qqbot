@@ -10,6 +10,19 @@ from data.plugins.astrbot_plugin_proactive_agent.conversation_review import appr
 
 
 class FastAuxiliary(unittest.IsolatedAsyncioTestCase):
+    async def test_codex_route_uses_same_low_reasoning_without_renaming_model(self):
+        from data.plugins.astrbot_plugin_proactive_agent.chat_lane import supports_low_reasoning
+        model='codex/gpt-6.1-terra'
+        provider=self.provider(model=model)
+        seen=[]
+        async def call(lane, **kwargs):
+            seen.append((lane.provider_config['model'],lane.provider_config['custom_extra_body']))
+        with patch.object(ProviderOpenAIOfficial,'text_chat',call):
+            await AuxiliaryLane().generate(provider)
+        self.assertEqual(seen,[(model,{'reasoning_effort':'low'})])
+        self.assertTrue(supports_low_reasoning(model))
+        self.assertFalse(supports_low_reasoning('unknown/'+model))
+
     def provider(self, extra=None, model='gpt-6.1-sol'):
         provider = object.__new__(ProviderOpenAIOfficial)
         provider.provider_config = {'model': model, 'custom_extra_body': extra or {}}
