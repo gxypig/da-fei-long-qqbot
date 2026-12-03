@@ -176,6 +176,7 @@ class ReviewHistory:
              'local_guard':copy.deepcopy(state.get('identity_guard'))}
         from .persona_authority import role_text
         row['persona_snapshot']={'persona_version':state.get('persona_version'),'persona_status':state.get('persona_status'),
+                                'persona_language':state.get('persona_language'),'persona_preset':state.get('persona_preset'),
                                 'persona_prompt':role_text('chat',state),'persona_variants':{'review':role_text('review',state)}}
         if state.get('identity_guard'):row['format_changed']=False
         result=self._put(id_,row)

@@ -1,16 +1,71 @@
 (()=>{'use strict';
 const $=id=>document.getElementById(id),drafts=new Map();let bridge,pid='',data=null,serial=0,busy=false,timer,readFailure=false;
 const autoMerged=new Set();
+let editingPreset=null, catalogOwner='', catalogRevision=-1;
+function renderPresets(next){
+ const catalog=next.style_presets, panel=$('preset-panel'), select=$('preset');
+ panel.hidden=!catalog;
+ if(!catalog){catalogOwner='';return;}
+ if(catalogOwner!==pid || catalogRevision!==catalog.revision){
+  const chosen=catalogOwner===pid?select.value:null;
+  select.replaceChildren(...Object.entries(catalog.items).map(([key,preset])=>{
+   const option=document.createElement('option');option.value=key;option.textContent=preset.name;return option;
+  }));
+  select.value=chosen && catalog.items[chosen]?chosen:catalog.active;
+  catalogOwner=pid;catalogRevision=catalog.revision;
+ }
+ $('preset-active').textContent='当前生效 · '+catalog.items[catalog.active].name;
+ $('preset-lines').textContent=Object.entries(next.preset_effective_fallbacks||{}).map(([key,value])=>key+'\n'+value).join('\n\n');
+ $('preset-use').disabled=select.value===catalog.active;
+}
+function presetRequest(action){
+ return {action,persona_id:pid,revision:data.revision,source_fingerprint:data.source_fingerprint,
+  preset_revision:data.style_presets.revision,key:$('preset').value};
+}
+function openPreset(copy){
+ const key=$('preset').value, preset=data?.style_presets?.items[key];
+ if(!preset || busy)return;
+ editingPreset=presetRequest(copy?'preset_add':'preset_edit');
+ $('preset-title').textContent=copy?'复制为新预设':'编辑回复风格';
+ for(const field of ['name','character','expression','review','language'])$('preset-'+field).value=preset[field];
+ if(copy)$('preset-name').value=(preset.name.slice(0,59)+' 副本');
+ for(const field of ['scenes','fallbacks'])$('preset-'+field).value=JSON.stringify(preset[field]||{},null,2);
+ $('preset-keys').textContent='用途键 '+Object.keys(names).join('、')+'。备用台词键 '+(data.preset_fallback_keys||[]).join('、');
+ $('preset-error').textContent='';$('preset-editor').showModal();dirty();
+}
+function closePreset(){editingPreset=null;$('preset-editor').close();dirty();}
+$('preset').onchange=()=>renderPresets(data);
+$('preset-edit').onclick=()=>openPreset(false);$('preset-add').onclick=()=>openPreset(true);
+$('preset-cancel').onclick=closePreset;
+$('preset-editor').oncancel=e=>{e.preventDefault();if(!busy)closePreset();};
+$('preset-use').onclick=()=>perform(async()=>{
+ const body=presetRequest('preset_select');await api('persona_action',body);await refresh();
+ tell('已切换到'+data.style_presets.items[data.style_presets.active].name);
+});
+$('preset-form').onsubmit=e=>{
+ e.preventDefault();if(!editingPreset||busy)return;
+ return perform(async()=>{
+  $('preset-save').disabled=$('preset-cancel').disabled=true;
+  try{
+   const preset={};
+   for(const field of ['name','character','expression','review','language'])preset[field]=$('preset-'+field).value;
+   for(const field of ['scenes','fallbacks'])preset[field]=JSON.parse($('preset-'+field).value||'{}');
+   const result=await api('persona_action',{...editingPreset,preset});
+   closePreset();await refresh();$('preset').value=result.key;renderPresets(data);tell('预设已保存');
+  }catch(error){if(editingPreset)$('preset-error').textContent=error.message;else tell(error.message,true,true);}
+  finally{$('preset-save').disabled=$('preset-cancel').disabled=false;}
+ });
+};
 const actions={merge:'整理来源',publish:'保存并同步',rollback:'回退'},states={queued:'等待整理',running:'正在整理',prepared:'已校验',native_updated:'已保存原生人格',completed:'完成',failed:'未完成',conflict:'来源冲突',compensating:'正在恢复',recovery_required:'等待恢复'};
 const names={chat:'普通聊天',proactive:'自然主动',schedule:'定时发送',qzone:'动态',bili:'B站',gallery:'图库',image:'生图',review:'发送前审阅'};
 function tell(text,error=false,read=false){$('notice').textContent=text;$('notice').className=error?'error':'';readFailure=error&&read;}
-function dirty(){window.dispatchEvent(new CustomEvent('qqbot-draft-dirty',{detail:[...drafts.values()].some(d=>d.dirty)}));}
+function dirty(){window.dispatchEvent(new CustomEvent('qqbot-draft-dirty',{detail:!!editingPreset||[...drafts.values()].some(d=>d.dirty)}));}
 function local(){return drafts.get(pid);}
 function keep(){if(!data)return;const d=local();drafts.set(pid,{text:$('master').value,revision:d?.revision??data.revision,source:d?.source??data.source_fingerprint,dirty:$('master').value!==(d?.base??data.draft),base:d?.base??data.draft});$('dirty').textContent=local().dirty?'本地有未保存的编辑':'草稿已保存';dirty();}
 function bounded(promise){return new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('连接超时，草稿仍保留；同步结果请刷新查看')),15000);promise.then(value=>{clearTimeout(timer);resolve(value);},error=>{clearTimeout(timer);reject(error);});});}
 async function api(name,body,params){const r=await bounded(body===undefined?bridge.apiGet(name,params):bridge.apiPost(name,body));if(r?.status==='error')throw new Error(r.message||'操作失败');return r?.data??r;}
 function item(label,text){const div=document.createElement('div');div.className='record';const b=document.createElement('strong'),p=document.createElement('pre');b.textContent=label;p.textContent=text;div.append(b,p);return div;}
-function render(next){data=next;let d=local();if(!d||!d.dirty){d={text:next.draft||'',base:next.draft||'',revision:next.revision,source:next.source_fingerprint,dirty:false};drafts.set(pid,d);$('master').value=d.text;}
+function render(next){data=next;renderPresets(next);let d=local();if(!d||!d.dirty){d={text:next.draft||'',base:next.draft||'',revision:next.revision,source:next.source_fingerprint,dirty:false};drafts.set(pid,d);$('master').value=d.text;}
  $('version').textContent=`草稿 v${next.revision} · 生效 ${next.active?.slice(0,8)||'原生人格'}`;$('dirty').textContent=d.dirty?'本地有未保存的编辑（刷新不会覆盖）':'草稿已保存';
  $('sources').replaceChildren(...next.sources.map(s=>{const state=next.source_states?.[s.id];const labels={master:'总设定',managed:'已统一接管',new:'新增来源',changed:'来源有变更'};const active=next.versions.find(v=>v.id===next.active);const text=state==='managed'?(active?.variants?.[s.destination||'chat']||next.draft):s.text;return item(`${s.label} · ${labels[state]||'待整理'}`,`${s.path||'AstrBot 原生人格'} → ${names[s.destination||'chat']||'普通聊天'}\n${text}`);}));
  $('conflicts').textContent=JSON.stringify({取舍:next.merge_report||null,外部原生编辑:next.native_changed,预设对话:next.begin_dialogs,冲突草稿:next.conflicts},null,2);

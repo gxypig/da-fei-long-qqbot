@@ -101,7 +101,7 @@ def continuation(event,req,plugin=None):
             or FOLLOWUP.fullmatch(nearest_user) or EXECUTE.fullmatch(nearest_user) or nearest_user.startswith('[图片]')):return False
     latest=next((v for role,v in selected if role=='assistant'), '')
     from .image_notice import stops_repeat
-    if not latest or REJECTED.search(latest) or '无法确认服务端' in latest or stops_repeat(latest):return False
+    if not latest or REJECTED.search(latest) or '无法确认服务端' in latest or stops_repeat(latest,event):return False
     sent_captions={str(r.get('text') or '').strip() for r in confirmed_visuals(plugin,event,req)} if not amendment and plugin is not None else set()
     # A confirmed artwork is a fact, even if its caption sounds like an offer.
     if latest.strip() in sent_captions:return False
@@ -112,7 +112,7 @@ def continuation(event,req,plugin=None):
     changed=bool(CHANGE.fullmatch(text) and not FOLLOWUP.fullmatch(text))
     pending_edit=False
     for role,value in selected:
-        if role=='assistant' and (REJECTED.search(value) or '无法确认服务端' in value or stops_repeat(value)):return False
+        if role=='assistant' and (REJECTED.search(value) or '无法确认服务端' in value or stops_repeat(value,event)):return False
         if role=='assistant' and COMPLETED.search(value) and not re.search(r'没|未|没有|尚未',value):return False
         if role=='assistant' and value.strip() in sent_captions:return False
         if role=='user' and AMEND.search(value):pending_edit=True;break

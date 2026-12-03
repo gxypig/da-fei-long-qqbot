@@ -20,7 +20,9 @@ def register_persona_panel(plugin):
         if not isinstance(pid,str) or not 1<=len(pid)<=256 or type(revision) is not int or not isinstance(source,str):
             return jsonify(status='error',message='缺少人物、版本或来源信息'),400
         try:
-            if action_=='draft':data=await plugin._personas.save_draft(pid,body.get('text'),revision,source)
+            if action_ in ('preset_add','preset_edit','preset_select'):
+                data=await plugin._personas.change_preset(pid,action_,body.get('key'),body.get('preset'),body.get('preset_revision'))
+            elif action_=='draft':data=await plugin._personas.save_draft(pid,body.get('text'),revision,source)
             else:data=await plugin._personas.submit(pid,action_,revision,source,version=body.get('version'),request_id=body.get('request_id'))
             return jsonify(status='ok',data=data)
         except PersonaConflict as exc:return jsonify(status='error',kind='conflict',message=str(exc)),409

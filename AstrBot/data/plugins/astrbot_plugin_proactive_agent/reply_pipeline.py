@@ -64,6 +64,8 @@ def fast_path_issues(text, user_text, *, mode='chat', media=0, state=None, used_
     """A low/late prediction cannot exempt the actual final draft from checks."""
     state = state or {}
     reasons = []
+    from .style_presets import strict
+    if strict(state) and mode!='management':reasons.append('classical_language_review')
     if not prediction or prediction.get('risk') not in {'low','high'}:reasons.append('prediction_unavailable')
     if mode != 'chat': reasons.append('non_chat')
     if media or used_tools or state.get('generated_image') or state.get('delivered_video_url'):
@@ -109,7 +111,13 @@ class ReplyPipelineMixin:
 
     def review_settings(self,event=None):
         from .review_modes import current
-        return current(self._cfg,event)
+        from .style_presets import strict
+        from .persona_authority import current_binding
+        settings=current(self._cfg,event)
+        state=event.get_extra('qqbot_character') if event else None
+        if strict(state if state and 'persona_status' in state else current_binding()):
+            settings.update(enabled=True,mode='all',policy='all',label='文言逐条审阅',prediction=False)
+        return settings
 
     def review_policy_version(self,event=None):
         from .persona_authority import current_binding,REVIEW_FUNCTIONAL

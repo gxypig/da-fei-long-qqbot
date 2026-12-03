@@ -1,19 +1,14 @@
 """Chat wording for image receipts. Transport outcomes remain in tool_facts."""
 import re
 
-SELFIES = ('哼，今天偏不给你看', '头发还翘着呢，今天放我一马嘛', '今天我想躲镜头，略')
-DRAWINGS = ('今天让画笔也放个假嘛', '这回让我摸会儿鱼嘛', '这题我先耍个赖，嘿嘿')
-ANIMATIONS = ('让我偷会儿懒，当个静止的美少女', '今天只想趴着，尾巴都懒得动', '哼，这回我演一块石头')
-GROUP_PHOTOS = ('今天谁爱站中间谁站，我先溜啦', '这回我躲镜头后头，你们摆姿势')
-DECLINES = ('这题我跳过，哼', '这个嘛，你就容我任性一回', '今天偏不接这招')
-REFERENCES = ('把你说的那张原图递给我瞅瞅？', '你挑的那版呢？发我看看嘛')
-SIMPLIFY = ('先点一个你最想看的镜头嘛', '挑个主角给我，谁先上场？')
-QUIET = ('这回先放一放吧', '嗯，我们先歇一会儿')
-BUSY = ('先别催嘛，我正忙着呢', '给我留点工夫嘛')
+from .style_presets import (SELFIES,DRAWINGS,ANIMATIONS,GROUP_PHOTOS,DECLINES,REFERENCES,SIMPLIFY,QUIET,BUSY,
+    CLASSIC_NOTICES,NOTICE_GROUPS,event_state,lines_for)
+
+_NOTICE_GROUPS = {lines: name for name, lines in NOTICE_GROUPS.items()}
 
 
 def image_text(reason,status='failed',animated=False,*,plugin=None,event=None,subject=''):
-    state=(event.get_extra('qqbot_character') or {}) if event else {}
+    state=event_state(event)
     text=(event.get_message_str() or '') if event else ''
     if reason=='in_progress':
         lines=BUSY
@@ -33,17 +28,25 @@ def image_text(reason,status='failed',animated=False,*,plugin=None,event=None,su
         lines=SELFIES
     else:
         lines=DRAWINGS
+    key=_NOTICE_GROUPS[lines]
+    lines=lines_for(state,'notice_'+key.lower(),lines,CLASSIC_NOTICES[key])
     if plugin is None or event is None:return lines[0]
     from .failure_policy import rotating_line
     return rotating_line(plugin,event,lines,'qqbot_image_notice')
 
 
-def notice_in_history(value,lines):
-    return value.strip().rstrip('。！!？?～~') in {s.rstrip('。！!？?～~') for s in lines}
+def notice_in_history(value,lines,event=None):
+    state=event_state(event)
+    candidates=set(lines)
+    for group,key in _NOTICE_GROUPS.items():
+        if all(v in lines for v in group):
+            candidates.update(CLASSIC_NOTICES[key])
+            candidates.update(lines_for(state,'notice_'+key.lower(),group,CLASSIC_NOTICES[key]))
+    return value.strip().rstrip('。！!？?～~') in {s.rstrip('。！!？?～~') for s in candidates}
 
 
-def stops_repeat(value):
-    return notice_in_history(value,SELFIES+DRAWINGS+ANIMATIONS+GROUP_PHOTOS+DECLINES+QUIET+SIMPLIFY+REFERENCES)
+def stops_repeat(value,event=None):
+    return notice_in_history(value,SELFIES+DRAWINGS+ANIMATIONS+GROUP_PHOTOS+DECLINES+QUIET+SIMPLIFY+REFERENCES,event)
 
 
 _VISUAL=re.compile(r'自拍|合照|泳装照|照片|图片|动图|视频|拍|生图|画像|画一|画张|图呢|图哪|看看.{0,10}(?:腿|脚|你)')

@@ -1213,7 +1213,9 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
         problems=issues(response.completion_text,state=state,mode=mode,media=media)
         # Let the independent review see and rewrite identity violations. A
         # fixed local substitute would hide the defect and flatten every reply.
-        if review_enabled:problems=[p for p in problems if p!='identity_break']
+        if review_enabled:
+            from .style_presets import CLASSICAL_ISSUE
+            problems=[p for p in problems if p not in ('identity_break',CLASSICAL_ISSUE)]
         if problems:
             response.completion_text=await self.repair_local_output(event,response.completion_text,problems,media=media,messages=getattr(run_context,'messages',()))
         if response.completion_text!=raw and event.get_extra('qqbot_send_path')!='template_receipt':event.set_extra('qqbot_send_path','local_repair')

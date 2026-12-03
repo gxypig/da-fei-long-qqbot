@@ -15,7 +15,7 @@ PLAN='''你是图片与动图请求理解器，只返回JSON，不创作聊天�
 从刚拍的照片继续说“我要看你拍的视频/拍个视频看看”时，继承本会话最近作品的服装、人物和场景，改为动态；不凭空换回默认白裙或换人。新的完整独立画面描述优先，不带入被替换的物品。confirmed_visual是平台确认发送的作品事实（不是待完成计划），仅用于当前指代；没有回执的承诺不能算已完成。status记录正在执行或未知投递时，不重复提交；新的明确修改可作为新作品。recent中在当前画面之后换了话题，不复活老计划。
 reference_layout标注本次实际附带的图及用途。identity图只参考外观，user_reference图才是用户提供的动作/物件/构图参考；必须亲自看图描述所需动作，不能只写“相同动作”而不说明动作是什么。只有用户要求参照原图细节且本次没有该图时reference_needed=true，不能猜测旧图；仅继承刚才的文字要求无需原图。
 要求打开真实摄像头、监控、视频通话属于设备操作，是none；不要擅自用创作图片替代设备操作。没有明确创作对象时，拍个视频/录一段默认展示当前虚拟角色，不能随意换成陌生人。
-caption是成功附上作品时的角色台词，依照caption_style自然简短说“本龙拍的/刚录的/自拍”等；不要说生成、合成、渲染、AI制作或接口。这里是二次元角色演出，不虚构现实地点或真实现场拍摄经历。失败时不会使用这条成功台词。
+caption是成功附上作品时的角色台词，遵循caption_style中的人物、文体与本次画面，可留空。不要说生成、合成、渲染、AI制作或接口。这里是二次元角色演出，不虚构现实地点或真实现场拍摄经历。失败时不会使用这条成功台词。
 subject_self表示画面中要求出现本角色；“你帮我画一只猫”不是画本角色，“你拿苹果”是。
 人物身份和拍摄方式是两件事。自拍/看看你默认selfie：近距离前置摄像头、自持镜头的手臂与自然透视、脸或上半身为主；不是他人拍摄的立绘或棚拍全身。镜子自拍用mirror_selfie。明确要求立绘/全身设计/第三人称，或者用户要求的参考姿势必须全身展示时用third_person；只有明确自拍要求优先保留自拍视角。人物不出现用scene。必要时继承当前这次生图任务已经确认的自拍视角、衣服和物件要求。
 角色设定图仅固定本角色外貌；用户图与搜索图按本轮要求决定是人物、服饰、构图、姿态或物件参照。多人同框要逐一对应每张图中的人物、服装和标志特征。称呼“大肥龙，把这三个画在一起”不要求画大肥龙。自拍允许尾巴/裙摆在画外。
@@ -149,9 +149,9 @@ def followup_request(event,req):
     from .image_notice import REFERENCES,notice_in_history,stops_repeat
     if not history or history[-1].get('role')!='assistant':return None
     last=text(history[-1])
-    if not (any(s in last for s in resumable) or notice_in_history(last,REFERENCES)):return None
+    if not (any(s in last for s in resumable) or notice_in_history(last,REFERENCES,event)):return None
     for message in reversed(history[-8:-1]):
-        if message.get('role')=='assistant' and (re.search(r'内容审核|图片服务拒绝|无法确认服务端',text(message)) or stops_repeat(text(message))):return None
+        if message.get('role')=='assistant' and (re.search(r'内容审核|图片服务拒绝|无法确认服务端',text(message)) or stops_repeat(text(message),event)):return None
         if message.get('role')!='user':continue
         if not same_speaker(event,message.get('content','')):return None
         value=text(message)

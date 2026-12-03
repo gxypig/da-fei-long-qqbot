@@ -36,7 +36,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.active('dragon','v2','第二版')
             req=SimpleNamespace(system_prompt='\n# Persona Instructions\n\n'+resolved[1]['prompt']+'\n',conversation=SimpleNamespace(persona_id='dragon'));state={}
             await bind_persona(self.plugin,e,req,state)
-            self.assertEqual(state['persona_version'],'v1');self.assertEqual(req.system_prompt.count('第一版:chat'),1);self.assertNotIn('第二版',req.system_prompt)
+            self.assertTrue(state['persona_version'].startswith('v1:'));self.assertEqual(req.system_prompt.count('第一版:chat'),1);self.assertNotIn('第二版',req.system_prompt)
+            self.assertEqual(req.system_prompt.count('【当前预设的表达约定】'),1)
             generate=AsyncMock(return_value=encoded(True));await ReplyReviewer(generate,lambda *a:None).review('说得有道理',origin=job.origin,character=state)
             self.assertIn('第一版:review',generate.call_args.args[0]);self.assertNotIn('第二版',generate.call_args.args[0])
         finally:current_job.reset(token)
@@ -52,9 +53,11 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         await bind_persona(self.plugin,event('你好'),req,state)
         self.assertEqual(state['persona_status'],'disabled');self.assertEqual(req.system_prompt,'工具协议');self.assertEqual(role_text('image',state),'')
     async def test_background_binding_rereads_active_version(self):
-        self.active('dragon','d1','第一版');state=await bind_origin(self.plugin,'qzone');self.assertEqual(role_text('qzone',state),'第一版:qzone')
-        self.active('dragon','d2','第二版');state2=await bind_origin(self.plugin,'qzone');self.assertEqual(role_text('qzone',state2),'第二版:qzone')
-        self.assertEqual(role_text('qzone',state),'第一版:qzone')
+        self.active('dragon','d1','第一版');state=await bind_origin(self.plugin,'qzone');first=role_text('qzone',state)
+        self.assertEqual(first.splitlines()[0],'第一版:qzone')
+        self.active('dragon','d2','第二版');state2=await bind_origin(self.plugin,'qzone')
+        self.assertEqual(role_text('qzone',state2).splitlines()[0],'第二版:qzone')
+        self.assertEqual(role_text('qzone',state),first)
     def test_role_fallback_and_image_caption_are_versioned(self):
         self.active('dragon','v','角色');state=self.plugin._personas.binding('dragon','native')
         self.assertEqual(photo_caption('selfie',True,state),'这张是我的自拍')

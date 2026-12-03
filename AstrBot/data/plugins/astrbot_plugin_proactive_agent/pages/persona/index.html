@@ -1,6 +1,22 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>人格总设定</title><link rel="stylesheet" href="./style.css"></head><body>
-<main><header><div><p class="eyebrow">大肥龙 · 人格集中管理</p><h1>一份设定，各处同步</h1><p>整理和适配在后台完成，旧版本继续服务；确认全部用途通过校验后一起生效</p></div><label>当前人格<select id="people" aria-label="选择原生人格"></select></label></header>
+<main><header><div><p class="eyebrow">大肥龙 · 人格集中管理</p><h1>人格与回复风格</h1></div><label>编辑原生人格<select id="people" aria-label="选择原生人格"></select></label></header>
 <div id="notice" role="status" aria-live="polite">正在连接 AstrBot…</div>
+<section id="preset-panel" hidden><div class="bar"><h2>回复风格预设</h2><strong id="preset-active"></strong></div>
+<p>采用此人格的会话从下一条新回复起使用所选风格。每套预设可沿用下方总设定，也可单独指定角色。</p>
+<div class="bar"><select id="preset" aria-label="可用回复风格"></select><button id="preset-use" class="primary">启用所选预设</button><button id="preset-edit">编辑所选预设</button><button id="preset-add">复制为新预设</button></div>
+<details><summary>查看当前生效的备用台词</summary><pre id="preset-lines"></pre></details></section>
+<dialog id="preset-editor" aria-labelledby="preset-title"><form id="preset-form"><h2 id="preset-title">编辑回复风格</h2>
+<label>预设名称<input id="preset-name" maxlength="64" required></label>
+<label>输出文体<select id="preset-language"><option value="natural">日常表达</option><option value="classical">严格文言文（逐条审阅自述）</option></select></label>
+<label>回复习惯<textarea id="preset-expression" rows="4" maxlength="8000"></textarea></label>
+<label>审阅口径<textarea id="preset-review" rows="3" maxlength="8000"></textarea></label>
+<label>独立角色设定（留空沿用已发布的总设定）<textarea id="preset-character" rows="3" maxlength="60000"></textarea></label>
+<details><summary>分用途补充与备用台词</summary>
+<label>用途补充（JSON 对象）<textarea id="preset-scenes" rows="4" spellcheck="false"></textarea></label>
+<label>备用台词（JSON 对象）<textarea id="preset-fallbacks" rows="4" spellcheck="false"></textarea></label>
+<p id="preset-keys"></p></details>
+<p id="preset-error" role="alert"></p><div class="bar"><button type="button" id="preset-cancel">取消</button><button type="submit" id="preset-save" class="primary">保存预设</button></div>
+</form></dialog>
 <section class="editor"><div class="bar"><h2>完整总设定</h2><span id="version"></span><button id="refresh">刷新状态</button></div><textarea id="master" spellcheck="false" aria-label="完整人格总设定" placeholder="打开页面会检查新增表达来源；整理结果先成为草稿，编辑后保存并同步"></textarea><div class="bar actions"><span id="dirty">尚未加载</span><button id="merge">AI 整理来源</button><button id="save">保存草稿</button><button id="publish" class="primary">保存并同步各用途</button></div></section>
 <section><h2>同步状态</h2><p id="status">尚无任务</p><div id="jobs"></div></section>
 <details><summary>全部人格来源、同步位置与冲突草稿</summary><div id="sources"></div><pre id="conflicts"></pre></details>

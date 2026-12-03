@@ -186,15 +186,21 @@ class Main(star.Star):
         from data.plugins.astrbot_plugin_proactive_agent.send_checks import normalize,issues,record,snapshot
         from data.plugins.astrbot_plugin_proactive_agent.stage_budgets import separate_stage
         origin='bilibili:'+self.account.identity()[0];state=current_binding()
+        from data.plugins.astrbot_plugin_proactive_agent.style_presets import strict,CLASSICAL_ISSUE
+        if plugin and not state:
+            from data.plugins.astrbot_plugin_proactive_agent.persona_authority import plugin_role
+            _,state=await plugin_role(purpose='bili')
         settings=current(getattr(plugin,'_cfg',{}.get))
+        review=bool(plugin and (settings['enabled'] or strict(state)))
         previous=snapshot(origin,text)
-        if previous and previous['mode_snapshot']==settings:return text
+        if (previous and previous['mode_snapshot']==settings and previous['persona_version']==state.get('persona_version')
+                and (not review or previous['final_body_reviewed'])):return text
         checked=normalize(text,state);problems=issues(checked,state=state)
-        if problems:raise BiliUnavailable('本地文案检查未通过，本轮不发表')
-        if plugin and settings['enabled']:
+        if problems and not (review and problems==[CLASSICAL_ISSUE]):raise BiliUnavailable('本地文案检查未通过，本轮不发表')
+        if review:
             async with separate_stage('review',265):
                 checked=await plugin._reviewer.review(checked,origin=origin,recent=recent or [],mode='chat',character=state)
-        record(origin,checked,settings,state=state,recent=recent or [],path='full_review' if settings['enabled'] else 'review_off',reviewed=bool(plugin and settings['enabled']))
+        record(origin,checked,settings,state=state,recent=recent or [],path='full_review' if review else 'review_off',reviewed=review)
         return checked
 
     async def settings_api(self):

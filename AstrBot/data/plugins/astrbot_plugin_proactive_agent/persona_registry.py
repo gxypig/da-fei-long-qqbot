@@ -138,7 +138,11 @@ class PersonaRegistry:
     async def inspect(self,persona_id):
         source=await self.sources(persona_id);person=copy.deepcopy(self._person(persona_id))
         binding=self.binding(persona_id,source['native']['system_prompt'])
-        return {**person,'runtime_views':binding.get('persona_runtime_views',binding.get('persona_variants',{})),
+        from .style_presets import fallback_keys,effective_fallbacks
+        return {**person,'style_presets':copy.deepcopy(self.preset_catalog()) if persona_id==self.owner_id else None,
+            'preset_fallback_keys':fallback_keys() if persona_id==self.owner_id else [],
+            'preset_effective_fallbacks':effective_fallbacks(binding) if binding.get('persona_preset') else {},
+            'runtime_views':binding.get('persona_runtime_views',binding.get('persona_variants',{})),
             'scope_map':copy.deepcopy(binding.get('persona_scope_map',[])),
             'persona_id':persona_id,'source_fingerprint':source['fingerprint'],'sources':source['items'],
             'source_states':self._source_states(persona_id,source['items']),
@@ -300,6 +304,46 @@ class PersonaRegistry:
         person['draft_source']=fingerprint({'items':items,'native':native})
 
     def binding(self,persona_id,native_prompt,status='selected'):
+        base=self._base_binding(persona_id,native_prompt,status)
+        if (not getattr(self,'use_style_presets',False) or persona_id!=self.owner_id
+                or status!='selected' or not base['persona_prompt'].strip()):
+            return base
+        from .style_presets import bind
+        catalog=self.preset_catalog()
+        key=catalog['active']
+        return bind(base,key,catalog['items'][key])
+
+    def preset_catalog(self):
+        from .style_presets import defaults
+        return getattr(self,'_live_presets',None) or self.data.get('style_catalogs',{}).get(self.owner_id) or defaults()
+
+    async def change_preset(self,pid,action,key,value,revision):
+        from .style_presets import validate
+        if pid!=self.owner_id:raise ValueError('只可在默认人格中配置回复预设')
+        async with self.lock:
+            old=self.preset_catalog()
+            if type(revision) is not int or revision!=old['revision']:raise PersonaConflict('预设已更新，请刷新后再操作')
+            new=copy.deepcopy(old)
+            if action=='preset_add':
+                if len(new['items'])>=64:raise ValueError('最多保存64个预设')
+                key=uuid.uuid4().hex
+            elif not isinstance(key,str) or key not in new['items']:raise ValueError('预设不存在')
+            if action in ('preset_add','preset_edit'):
+                new['items'][key]=validate(value)
+            elif action=='preset_select':new['active']=key
+            else:raise ValueError('未知预设操作')
+            new['revision']+=1
+            self._live_presets=old
+            catalogs=self.data.setdefault('style_catalogs',{})
+            catalogs[pid]=new
+            try:await self._save()
+            except OSError:
+                catalogs[pid]=old
+                raise
+            finally:self._live_presets=catalogs[pid]
+            return {'key':key,'revision':new['revision'],'active':new['active']}
+
+    def _base_binding(self,persona_id,native_prompt,status):
         from .persona_projection import binding_projection
         if status!='selected' or persona_id=='[%None]':return {'persona_id':persona_id,'persona_status':status,'persona_version':'disabled','persona_prompt':'','persona_variants':dict.fromkeys(PURPOSES,'')}
         person=self.live.get(persona_id,{})

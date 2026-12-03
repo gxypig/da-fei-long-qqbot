@@ -104,6 +104,8 @@ class Exchanges:
         if view['cooling_down']:
             cooldown=('\n旧话题冷却尚未结束，但当前消息需要正常处理：这次必须给出回答正文，不得输出[[K]]。' if view['protected'] else
                       '\n当前两分钟冷却尚未结束：若只是旧话题换说法、没有新信息，输出[[K]]；有新内容仍正常回应。')
+        if state.get('persona_preset'):
+            return compact+cooldown+'\n要回应就直接输出正文，延续旧话题可加[[S]]。普通闲聊从第一轮起即可只输出[[K]]选择不回；有明确问题、求助、任务或要求继续时保留必要回应。标记由程序移除。'
         return (compact+cooldown+'\n正常回应直接输出正文。只有延续同一话题而没有新信息时，正文前加[[S]]；连续四轮无推进时短接，六轮后可以结束，确无回应必要时只输出[[K]]。梗图和换个比喻不算新信息。新问题、求助、任务或明确继续必须处理；较晚发言只是背景，仍回应原消息。标记由程序移除，不向聊天展示。')
     def parse(self,event,text):
         nonce=event.get_extra('qqbot_exchange_nonce')

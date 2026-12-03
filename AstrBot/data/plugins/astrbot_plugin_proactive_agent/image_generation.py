@@ -46,7 +46,8 @@ async def generate(plugin,provider,event):
     from .work_scheduler import model_work
     from .image_transport import ImageWait
     wait=ImageWait(plugin,event);wait.phase('preparing')
-    text=event.get_extra('qqbot_visual_followup_request') or event.get_message_str();state=event.get_extra('qqbot_character') or {};animated=animated_request(text)
+    from .style_presets import event_state
+    text=event.get_extra('qqbot_visual_followup_request') or event.get_message_str();state=event_state(event);animated=animated_request(text)
     text_provider=provider
     chosen=plugin._cfg('image_generation_provider_id','')
     provider=plugin.context.get_provider_by_id(chosen) if chosen else provider
@@ -121,7 +122,7 @@ async def generate(plugin,provider,event):
         # Intent/extraction is required even when optional post-render review is
         # disabled. It replaces the old extraction call, not an added preflight.
         setup={**material,'identity':canonical['description'] if canonical else role_text('image',state)[:6000],
-            'reference_layout':layout,'unavailable_references':unavailable,'caption_style':role_text('image',state)[:1800]}
+            'reference_layout':layout,'unavailable_references':unavailable,'caption_style':role_text('image',state)}
         rules=image_spec.PLAN+'\n'+web.INSTRUCTIONS
         decision=await analyze(rules,setup,planner_views,planning=True)
         search_roles=[]
@@ -209,7 +210,12 @@ async def generate(plugin,provider,event):
         # The semantic planner already composed a persona-aware success caption.
         # Use it for static pictures too, rather than the old technical fallback.
         usable=lambda s:bool(s and re.search(r'拍|录',s) and not re.search(r'生成|合成|渲染|制作|接口|模型|AI',s,re.I))
-        caption=proposed if usable(proposed) else caption if usable(caption) else '刚拍的，收好'
+        from .style_presets import strict,modern_prose
+        if strict(state):
+            if proposed and not modern_prose(proposed) and not re.search(r'生成|合成|渲染|接口',proposed):
+                caption=proposed
+        else:
+            caption=proposed if usable(proposed) else caption if usable(caption) else '刚拍的，收好'
         image=Image(file='base64://'+base64.b64encode(data).decode())
         response=LLMResponse(role='assistant',completion_text=caption,result_chain=MessageChain([Plain(caption),image]))
         response.qqbot_generated_image=True
@@ -283,8 +289,9 @@ def install(plugin):
             completed=completed_execution(plugin,event,event.get_extra('qqbot_generation_request'))
             if completed:
                 from astrbot.core.provider.entities import LLMResponse
-                message=('刚才那段会动的画面已经发出去了，就在上面那条' if completed['visual'].get('intent')=='animation'
-                         else '刚才那张图已经发出去了，就在上面那条')
+                from .style_presets import event_state,delivery_line
+                animated=completed['visual'].get('intent')=='animation'
+                message=delivery_line(event_state(event),'animation_delivered' if animated else 'image_delivered')
                 response=LLMResponse(role='assistant',completion_text=message)
                 response.qqbot_status_receipt=message
                 event.set_extra('qqbot_image_api_result',response)

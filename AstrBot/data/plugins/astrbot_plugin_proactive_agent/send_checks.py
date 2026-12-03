@@ -57,6 +57,9 @@ def issues(text,*,state=None,mode='chat',media=0):
     if _INTERNAL.search(text) and not state.get('verbatim_text') and not state.get('quoted_error_requested'):
         out.append('internal_error_or_control_payload')
     own=_QUOTES.sub('',text)
+    from .style_presets import strict,modern_prose,CLASSICAL_ISSUE
+    if mode!='management' and strict(state) and modern_prose(text):
+        out.append(CLASSICAL_ISSUE)
     if mode!='management' and not state.get('verbatim_text') and not state.get('quoted_error_requested') and _PROVIDER_DUMP.search(own):
         out.append('internal_error_or_control_payload')
     for word in state.get('self_banned_phrases',[]):
@@ -75,12 +78,14 @@ def normalize(text,state=None,mode='chat'):
     from .chat_punctuation import casual_punctuation
     # Preserve quotation bytes while cleaning our own punctuation.
     pieces=[];at=0
+    no_stops=bool(state.get('persona_preset'))
     for match in _QUOTES.finditer(text or ''):
         # These edges are INSIDE the message. Trimming each fragment glues
         # sentences to quotations and destroys an editor-approved line break.
-        pieces.extend((casual_punctuation(text[at:match.start()],mode,strip_edges=False),match[0]));at=match.end()
-    pieces.append(casual_punctuation((text or '')[at:],mode,strip_edges=False))
-    return ''.join(pieces).strip() or text
+        pieces.extend((casual_punctuation(text[at:match.start()],mode,strip_edges=False,no_stops=no_stops),match[0]));at=match.end()
+    pieces.append(casual_punctuation((text or '')[at:],mode,strip_edges=False,no_stops=no_stops))
+    cleaned=''.join(pieces).strip()
+    return cleaned if state.get('persona_preset') else cleaned or text
 
 def own_style(text,state=None,mode='chat',*,identity_fallback=True):
     """Formatting/count limits apply to authored speech, never quoted bytes."""

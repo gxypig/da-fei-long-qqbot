@@ -95,8 +95,11 @@ async def bind_persona(plugin,event,req,state):
         state.update(binding)
         system=getattr(req,'system_prompt','') or '';adapter=role_text('chat',state)
         marker='\n# Persona Instructions\n\n'+native+'\n'
-        if native and marker in system:system=system.replace(marker,'\n# Persona Instructions\n\n'+adapter+'\n',1)
-        elif adapter and adapter not in system:system+='\n# Persona Instructions\n\n'+adapter+'\n'
+        replacement='\n# Persona Instructions\n\n'+adapter+'\n'
+        if native and marker in system and replacement not in system:
+            system=system.replace(marker,replacement,1)
+        elif adapter and adapter not in system:
+            system+=replacement
         req.system_prompt=system
     except Exception as exc:
         state.update(persona_prompt='',persona_variants=dict.fromkeys(PURPOSES,''),persona_status='error',persona_id=None,persona_version='error',persona_error=type(exc).__name__)
@@ -148,6 +151,7 @@ async def install_persona_runtime(plugin):
     registry=PersonaRegistry(plugin._data_dir/'personas.json',plugin.context.persona_manager,
         compile_role,lambda:active_sources(plugin),owner_id=default_persona_id(plugin))
     registry.projection_enabled=lambda:plugin._cfg('persona_scene_projection_enabled',True)
+    registry.use_style_presets=True
     await registry.start();plugin._personas=registry;_runtime=plugin
     manager=plugin.context.persona_manager;original=manager.resolve_selected_persona;active=True
     async def resolve(**kwargs):

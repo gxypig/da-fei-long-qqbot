@@ -151,7 +151,9 @@ class ReplyReviewer:
         self._slots = asyncio.Semaphore(3)
 
     async def review(self, text, *, origin, recent=(), mode="chat", media=0, prior_replies=(), character=None, on_verdict=None):
-        if not self.enabled() or not text.strip():return text
+        from .style_presets import strict
+        state=character if character is not None else (request_scope(origin) or {}).get('character')
+        if not text.strip() or not self.enabled() and (mode=='management' or not strict(state)):return text
         from .reply_jobs import current_job
         job=current_job.get();queue=getattr(job,'queue',None)
         parking=(queue.parked(job,'review_slot_or_model_wait')
@@ -388,7 +390,8 @@ class OutboundGuard:
         if not slots and not text:
             record(origin,'',settings,state=state,recent=recent,path='attachment_only',local=(),reviewed=False)
             return payload
-        if problems:
+        from .style_presets import strict,CLASSICAL_ISSUE
+        if problems and not (strict(state) and problems==[CLASSICAL_ISSUE]):
             if event and hasattr(self.plugin,'repair_local_output') and slots:
                 checked=await self.plugin.repair_local_output(event,checked,problems,media=media)
                 path=event.get_extra('qqbot_send_path') or 'local_repair'
@@ -406,8 +409,9 @@ class OutboundGuard:
             speech=all(r['kind']=='record' for r in actual) and not slots
             if not optional_delivery.get() and not speech and changed(required,actual):
                 state={**state,'media_semantics':actual};scope['character']=state
-        approved=consume_approval(origin,checked,policy_version=version) if settings['enabled'] else False
-        if settings['enabled'] and not approved:
+        needs_review=settings['enabled'] or strict(state) and mode!='management'
+        approved=consume_approval(origin,checked,policy_version=version) if needs_review and not problems else False
+        if needs_review and not approved:
             revised=await self.reviewer.review(checked,origin=origin,recent=recent,mode=mode,media=media,character=state)
             checked=revised;path='full_review'
         elif not settings['enabled'] and path not in {'local_repair','template_receipt'}:
@@ -415,7 +419,7 @@ class OutboundGuard:
         if path=='prediction_direct':
             observe_format(self.plugin,origin,text,checked,state,mode,final_unreviewed=True)
         record(origin,checked,settings,state=state,recent=recent,path=path,
-               local=problems,reviewed=settings['enabled'] and path not in {'prediction_direct','template_receipt'})
+               local=problems,reviewed=needs_review and path not in {'prediction_direct','template_receipt'})
         if checked != text:
             if not qzone and bot is not None and isinstance(message,list):
                 from .voice_memory import record_transcript

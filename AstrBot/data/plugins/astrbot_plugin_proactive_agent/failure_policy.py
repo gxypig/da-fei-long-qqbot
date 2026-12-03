@@ -3,14 +3,10 @@ import random
 import re
 from collections import OrderedDict
 
-CASUAL_LINES = ('唔，让我缓缓', '我歇一下', '今天有点懒，容我发会儿呆')
-TEASING_LINES = ('哼，就不告诉你', '你还挺会逗我', '哼，不理你了')
-QUESTION_LINES = ('这个我得想想', '唔，我一下还真说不准')
-THANKS_LINES = ('不客气呀', '跟我客气什么')
-NIGHT_LINES = ('晚安，好好睡', '早点睡呀')
-GENTLE_LINES = ('别一个人硬扛，先找个信得过的人搭把手', '这事要紧，先让身边能帮上忙的人陪你一下')
-STOP_LINES = ('好，我先安静会儿', '嗯，我收声啦')
-UNBOUND_LINES = ('我歇一下', '让我缓缓')
+from .style_presets import (CASUAL_LINES,TEASING_LINES,QUESTION_LINES,THANKS_LINES,NIGHT_LINES,GENTLE_LINES,STOP_LINES,UNBOUND_LINES,
+    CLASSIC_REPLIES,REPLY_GROUPS,lines_for,strict)
+
+_REPLY_GROUPS = {lines: name for name, lines in REPLY_GROUPS.items()}
 
 
 def failure_reply(plugin, event, state):
@@ -24,7 +20,7 @@ def failure_reply(plugin, event, state):
         if isinstance(captured, dict):
             state = {**captured.get('binding', {}), **state}
     dragon = enabled(state)
-    if not dragon and (state.get('persona_status') == 'selected' or state.get('persona_prompt')):
+    if not dragon and not strict(state) and (state.get('persona_status') == 'selected' or state.get('persona_prompt')):
         return fallback_text('reply_failure', state)
     mood = state.get('mood')
     incoming = event.get_message_str() or ''
@@ -48,6 +44,8 @@ def failure_reply(plugin, event, state):
         lines = QUESTION_LINES
     else:
         lines = CASUAL_LINES if dragon else UNBOUND_LINES
+    category=_REPLY_GROUPS[lines]
+    lines=lines_for(state,'reply_'+category,lines,CLASSIC_REPLIES[category])
     return rotating_line(plugin,event,lines,'qqbot_failure_line')
 
 
