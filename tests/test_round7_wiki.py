@@ -32,6 +32,72 @@ class UpdateTests(fixtures.MemeWikiIntegration):
         self.assertEqual(self.wiki.exact('绷不住了')['meaning'],'无法控制笑或情绪')
         with self.assertRaises(WikiConflict):await self.up.rollback(old,-1)
 
+    async def test_official_sections_aliases_and_unchanged_second_scan(self):
+        listing={'slug':'laugh','title':'绷不住了','aliases':['笑不活啦'],'keywords':['忍俊不禁'],'updated_at':'2026-12-01T00:00:00Z'}
+        detail={**listing,'content_html':'<h2>来源</h2><p>新的完整出处</p><h2>用法</h2><p>新用法</p><h2>延伸</h2><p>新例子</p>'}
+        page={'items':[listing],'has_more':False,'offset':0}
+        self.up.fetch=AsyncMock(side_effect=[page,{'item':detail}])
+        await self.up.begin();await self.complete()
+        self.assertEqual(self.up.fetch.await_args_list[0].args[2],{'limit':30,'offset':0})
+        self.assertEqual(self.wiki.exact('笑不活啦')['phrase'],'绷不住了')
+        self.assertEqual(self.wiki.exact('笑不活啦')['sources'][0]['url'],'https://cnmeme.wiki/entry/laugh')
+        self.assertEqual(self.wiki.catalog('忍俊不禁')['total'],1)
+        result=self.wiki.detail('笑不活啦')
+        self.assertEqual(result['origin'],'新的完整出处');self.assertEqual(result['usage'],'新用法')
+        self.assertEqual(result['summary'],'无法控制笑或情绪')
+        for value in ('公开来源','新例子','忍不住笑'):self.assertIn(value,result['other'])
+        last=self.up.state['active'];self.up.fetch=AsyncMock(return_value=page)
+        await self.up.begin();await self.complete()
+        self.assertEqual(self.up.state['job']['unchanged'],1)
+        self.assertEqual(self.up.state['active'],last);self.up.fetch.assert_awaited_once()
+
+    async def test_single_character_public_title_can_be_read_without_creating_custom_data(self):
+        row={'title':'寄','slug':'gg','summary':'对这一局结局的调侃','usage':'团灭时的游戏接话'}
+        self.up.fetch=AsyncMock(side_effect=[{'items':[row],'has_more':False},{'item':row}])
+        await self.up.begin();await self.complete()
+        self.assertEqual(self.wiki.explicit_known('寄是什么梗'),['寄'])
+        self.assertEqual((await self.memory.lookup('寄','test'))['entry']['wiki_slug'],'gg')
+        self.assertNotIn('寄',self.memory.entries)
+
+    async def test_slow_detail_retried_after_other_entries_without_partial_publish(self):
+        first={'title':'甲词','slug':'one','summary':'先超时的释义','updated_at':'1'}
+        next_entry={'title':'乙词','slug':'two','summary':'下一条的释义','updated_at':'2'}
+        self.up.fetch=AsyncMock(side_effect=[{'items':[first,next_entry],'has_more':False},
+            TimeoutError(),{'item':next_entry},{'item':first}])
+        await self.up.begin();await self.complete()
+        self.assertEqual(self.up.state['job']['state'],'completed')
+        self.assertEqual(self.up.state['job']['deferred'],0)
+        self.assertEqual(self.up.state['job']['details'],2)
+        self.assertEqual([c.args[1].split('/')[-1] for c in self.up.fetch.await_args_list[1:]],['one','two','one'])
+
+    async def test_incremental_cutoff_and_weekly_full_scan(self):
+        from datetime import datetime,timezone,timedelta
+        now=datetime.now(timezone.utc)
+        items=[{'title':'词条'+str(i),'slug':str(i),'updated_at':(now-timedelta(minutes=i)).isoformat(),'summary':'用法已核对'} for i in range(70)]
+        async def fetch(session,url,params=None):
+            if params:
+                start=params['offset']
+                return {'items':items[start:start+30],'offset':start,'has_more':start+30<len(items)}
+            return {'item':next(item for item in items if url.endswith('/'+item['slug']))}
+        self.up.fetch=fetch
+        await self.up.begin();await self.complete()
+        self.assertEqual(self.up.state['job']['added'],70)
+        items.insert(0,{'title':'新词','slug':'new','updated_at':(now+timedelta(minutes=2)).isoformat(),'summary':'新定义'})
+        await self.up.begin();await self.complete()
+        self.assertEqual(self.up.state['job']['scan'],'incremental')
+        self.assertEqual(self.up.state['job']['pages'],2);self.assertEqual(self.up.state['job']['added'],1)
+        self.assertTrue(self.wiki.exact('词条69'))
+        self.up.clock=lambda:(now+timedelta(days=8)).timestamp()
+        await self.up.begin();await self.complete()
+        self.assertEqual(self.up.state['job']['scan'],'full');self.assertEqual(self.up.state['job']['unchanged'],71)
+
+    async def test_transport_timeout_uses_fresh_readonly_connection(self):
+        session=SimpleNamespace(get=Mock(side_effect=TimeoutError()))
+        ns='data.plugins.astrbot_plugin_proactive_agent.wiki_update'
+        with patch(ns+'.asyncio.sleep',new_callable=AsyncMock),patch(ns+'.fresh_connection',return_value={'items':[]}) as fresh:
+            self.assertEqual(await self.up.fetch(session,'https://example.invalid',{'limit':30}),{'items':[]})
+        fresh.assert_called_once_with('https://example.invalid',{'limit':30})
+
     async def test_bad_package_and_page_failure_keep_old_active(self):
         before=self.wiki.signature;data,sha=self.package()
         await self.up.begin(offline=data,sha256='bad');await self.complete()

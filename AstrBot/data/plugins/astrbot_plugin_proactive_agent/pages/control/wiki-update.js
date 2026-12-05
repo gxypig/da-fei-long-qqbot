@@ -10,7 +10,7 @@
   const controls=()=>{for(const id of ['start','cancel','settings','rollback','import'])$('wiki-update-'+id).disabled=busy||!state||(['start','rollback','import'].includes(id)&&state.busy);};
   async function api(body){const r=await(body?bridge.apiPost('meme_wiki_update',body):bridge.apiGet('meme_wiki_update'));if(r.status==='error')throw Error(r.message);return r.data??r;}
   function render(d){state=d;const j=d.job||{};$('wiki-update-summary').textContent=`程序 ${d.program_version} · 词库 ${d.active||'初始离线版本'} · 最近检查 ${date(d.last_check)} · 最近成功 ${date(d.last_success)}`;
-    $('wiki-update-status').textContent=`${names[j.state]||'尚未更新'} · 已读 ${j.read||0} 条 / ${j.pages||0} 页 · 新增 ${j.added||0} · 修订 ${j.updated||0}${j.reason?' · '+j.reason:''}`;
+    $('wiki-update-status').textContent=`${names[j.state]||'尚未更新'} · 已读 ${j.read||0} 条 / ${j.pages||0} 页 · 新增 ${j.added||0} · 合并已有 ${j.updated||0} · 版本未变 ${j.unchanged||0}${j.reason?' · '+j.reason:''}`;
     if(!dirty){$('wiki-update-enabled').checked=d.automatic;$('wiki-update-time').value=d.time;}
     const select=$('wiki-update-versions'),selected=select.value;select.replaceChildren();for(const v of d.versions||[]){const o=document.createElement('option');o.value=v.id;o.textContent=`${v.id===d.active?'当前 · ':''}${date(v.at)} · ${v.entries} 条`;select.append(o);}if([...select.options].some(o=>o.value===selected))select.value=selected;controls();}
   async function load(){if(!bridge)return;const n=++serial;try{const d=await api();if(n===serial)render(d);}catch(e){if(n===serial)$('wiki-update-status').textContent=e.message;}}

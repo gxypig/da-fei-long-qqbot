@@ -80,6 +80,10 @@ def fast_path_issues(text, user_text, *, mode='chat', media=0, state=None, used_
         reasons.append('input_risk')
     if _OUTPUT_RISK.search(unicodedata.normalize('NFKC', text)):
         reasons.append('output_risk')
+    if (text.count('不是')>=2 and re.search(r'而是|真正|意义',text)
+            or text.count('没有')>=2 and re.search(r'只是.{1,24}(?:意义|温柔|勇气|灵魂)',text,re.S)
+            or re.search(r'(?:我必须先|我无意|我不能保证|我并不是想|无意冒犯|先叠个甲|先声明).{1,90}(?:仅供参考|没有恶意|并非针对|不代表|没有立场|不能保证)',text,re.S)):
+        reasons.append('expression_review')
     if prediction and prediction.get('risk') == 'high': reasons.append('predicted_risk')
     if 'persona_status' not in state:reasons.extend(output_issues(text, mode, [user_text]))
     reasons.extend(speech_issues(text, state, mode))

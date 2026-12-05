@@ -4,15 +4,39 @@ from contextlib import closing
 from datetime import datetime,timezone,timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote,urlencode
+from urllib.request import Request,urlopen
 import aiohttp
 from .memewiki_engine import MemeWikiEngine,API_BASE,plain_html,SNAPSHOT_SHA256
 from .data_backup import atomic_json,file_digest
+from .wiki_merge import merged,seed_has_body
 
 ZONE=timezone(timedelta(hours=8))
 SCHEMA='CREATE TABLE IF NOT EXISTS memes (title TEXT PRIMARY KEY,slug TEXT,tags TEXT,usage TEXT,origin TEXT,other TEXT,summary TEXT)'
 
 class WikiConflict(ValueError):pass
+
+def revision_time(value):
+    try:
+        stamp=datetime.fromisoformat(value.replace('Z','+00:00'))
+        return stamp.timestamp() if stamp.tzinfo else None
+    except (ValueError,TypeError,AttributeError,OverflowError):return None
+
+def mark_full(path,now):
+    with closing(sqlite3.connect(path)) as db,db:
+        db.execute('INSERT OR REPLACE INTO wiki_sync_meta VALUES(?,?)',('full_scan',now))
+
+def fresh_connection(url,params):
+    # Used only for the fixed public endpoint after transport failure. A new
+    # connection also avoids reusing a stalled proxy tunnel or an asyncio pool.
+    target=url+('?'+urlencode(params) if params else '')
+    request=Request(target,headers={'User-Agent':'CNMemeWikiPlugin/1.0 (AstrBot public dictionary)'})
+    with urlopen(request,timeout=25) as response:
+        body=response.read(4_000_001)
+    if len(body)>4_000_000:raise ValueError('百科接口返回内容过大')
+    value=json.loads(body)
+    if not isinstance(value,dict):raise ValueError('百科接口返回格式错误')
+    return value
 
 def validate_db(path):
     path=Path(path).resolve()
@@ -122,8 +146,16 @@ class WikiUpdater:
                     response.raise_for_status();value=await response.json()
                     if not isinstance(value,dict):raise ValueError('百科接口返回格式错误')
                     return value
+            except aiohttp.ClientResponseError:
+                raise
             except (aiohttp.ClientError,TimeoutError):
-                if attempt==2:raise
+                if attempt==2:
+                    await self.wait_idle()
+                    await asyncio.sleep(max(0,1-(time.monotonic()-self.last_request)))
+                    self.last_request=time.monotonic()
+                    try:return await threaded(fresh_connection,url,params)
+                    except (OSError,TimeoutError) as exc:
+                        raise aiohttp.ClientConnectionError('公开词库连接未恢复') from exc
                 await asyncio.sleep(2**attempt)
         raise RuntimeError('百科重试耗尽')
 
@@ -132,24 +164,40 @@ class WikiUpdater:
             if self.engine.path.is_file():
                 with closing(sqlite3.connect(self.engine.path.as_uri()+'?mode=ro',uri=True)) as source:source.backup(target)
             target.execute(SCHEMA)
-            target.execute('CREATE TABLE IF NOT EXISTS wiki_sync (slug TEXT PRIMARY KEY,updated TEXT)');target.commit()
+            target.execute('CREATE TABLE IF NOT EXISTS wiki_sync (slug TEXT PRIMARY KEY,updated TEXT)')
+            target.execute('CREATE TABLE IF NOT EXISTS wiki_sync_meta (name TEXT PRIMARY KEY,value REAL)')
+            cols={r[1] for r in target.execute('PRAGMA table_info(memes)')}
+            for col in ('aliases','metadata','local_notes'):
+                if col not in cols:target.execute('ALTER TABLE memes ADD COLUMN '+col+' TEXT')
+            target.execute('CREATE INDEX IF NOT EXISTS idx_wiki_slug ON memes(slug)')
+            target.commit()
 
     def merge(self,path,rows):
         with closing(sqlite3.connect(path)) as db,db:
+            db.row_factory=sqlite3.Row
             for row in rows:
                 detail=row['item'];title=str(detail.get('title') or '')
                 if not title:raise ValueError('词条详情没有标题')
                 slug=str(detail.get('slug') or title)
-                existed=db.execute('SELECT 1 FROM memes WHERE title=? OR slug=?',(title,slug)).fetchone()
+                old=db.execute('SELECT * FROM memes WHERE slug=? OR title=? ORDER BY (slug=?) DESC LIMIT 1',(slug,title,slug)).fetchone()
+                first=not db.execute('SELECT 1 FROM wiki_sync WHERE slug=?',(slug,)).fetchone()
+                values=merged(old,detail,first)
                 # Explicit stable-ID revision may rename a title. This is not
                 # deletion by absence from a partial catalog page.
                 db.execute('DELETE FROM memes WHERE slug=? AND title<>?',(slug,title))
-                body=plain_html(detail.get('content_html',''))
-                db.execute('INSERT OR REPLACE INTO memes(title,slug,tags,usage,origin,other,summary) VALUES(?,?,?,?,?,?,?)',
-                    (title,str(detail.get('slug') or title),json.dumps(detail.get('tags',[]),ensure_ascii=False),
-                     str(detail.get('usage') or body),str(detail.get('origin') or ''),body,str(detail.get('summary') or '')))
+                db.execute('INSERT OR REPLACE INTO memes(title,slug,tags,usage,origin,other,summary,aliases,metadata,local_notes) VALUES(?,?,?,?,?,?,?,?,?,?)',values)
                 db.execute('INSERT OR REPLACE INTO wiki_sync VALUES(?,?)',(str(detail.get('slug') or title),str(row['updated'])))
-                self.state['job']['updated' if existed else 'added']+=1
+                self.state['job']['updated' if old else 'added']+=1
+
+    def detail_cache(self,slug,stamp,item=None):
+        if not stamp:return None
+        with closing(sqlite3.connect(self.root/'source-cache.sqlite3')) as db,db:
+            db.execute('CREATE TABLE IF NOT EXISTS details(slug TEXT PRIMARY KEY,updated TEXT,body TEXT)')
+            if item is not None:
+                db.execute('INSERT OR REPLACE INTO details VALUES(?,?,?)',(slug,stamp,json.dumps(item,ensure_ascii=False)))
+            else:
+                row=db.execute('SELECT body FROM details WHERE slug=? AND updated=?',(slug,stamp)).fetchone()
+                if row:return json.loads(row[0])
 
     def prepare(self,path):
         validate_db(path);engine=MemeWikiEngine(path)
@@ -162,9 +210,23 @@ class WikiUpdater:
             rows.append(self.memory._with_understanding(public or row))
         return engine,MemeIndex(rows),generation
 
+    async def detail_row(self,session,item):
+        slug=item['slug'];stamp=str(item.get('updated_at') or '')
+        detail=await threaded(self.detail_cache,slug,stamp)
+        if detail is None:
+            result=await self.fetch(session,API_BASE+'/'+quote(slug,safe=''))
+            detail=result.get('item')
+            if not isinstance(detail,dict) or detail.get('slug')!=slug or not detail.get('title'):
+                raise ValueError('词条详情不完整或编号不匹配')
+            stamp=detail.get('updated_at') or stamp
+            await threaded(self.detail_cache,slug,stamp,detail)
+        if detail.get('slug')!=slug or not detail.get('title'):raise ValueError('词条缓存与编号不符')
+        return {'item':{**item,**detail},'updated':stamp}
+
     def activate(self,prepared):
         engine,index,generation=prepared
         self.engine.path=engine.path;self.engine.titles=engine.titles;self.engine.local_entries=engine.local_entries;self.engine.by_slug=engine.by_slug
+        self.engine.alias_titles=engine.alias_titles;self.engine.extended=engine.extended
         self.engine.index=engine.index;self.engine.signature=engine.signature;self.engine.cache.clear()
         self.engine.stats.update(engine.stats)
         if generation==self.memory._index_generation:
@@ -228,27 +290,74 @@ class WikiUpdater:
                 await threaded(path.write_bytes,offline)
             else:
                 await threaded(self.clone,path);offset=0;seen=set()
-                async with aiohttp.ClientSession(headers={'User-Agent':'AstrBot-MemeWiki-Updater/1.0 (public dictionary)'}) as session:
+                seed=self.engine.path.is_file() and await threaded(file_digest,self.engine.path)==SNAPSHOT_SHA256
+                with closing(sqlite3.connect(path)) as db:
+                    known=dict(db.execute('SELECT slug,updated FROM wiki_sync'))
+                    marker=db.execute("SELECT value FROM wiki_sync_meta WHERE name='full_scan'").fetchone()
+                    db.row_factory=sqlite3.Row
+                    legacy={r['slug']:dict(r) for r in db.execute('SELECT slug,title,summary,origin,usage FROM memes')} if seed else {}
+                deferred=[]
+                job=self.state['job'];job.update(unchanged=0,details=0,seed_reused=0,deferred=0)
+                last_full=float(marker[0]) if marker else 0
+                if self.state.get('full_scan_version')==self.state.get('active'):
+                    last_full=max(last_full,self.state.get('full_scan_at') or 0)
+                cutoff=max((t for stamp in known.values() if (t:=revision_time(stamp)) is not None),default=None)
+                incremental=bool(marker and cutoff and 0<=self.clock()-last_full<7*86400)
+                job['scan']='incremental' if incremental else 'full'
+                previous_time=float('inf');stopped_early=False
+                async with aiohttp.ClientSession(trust_env=True,headers={'User-Agent':'AstrBot-MemeWiki-Updater/1.0 (public dictionary)'}) as session:
                     while True:
-                        data=await self.fetch(session,API_BASE,{'limit':100,'offset':offset})
+                        data=await self.fetch(session,API_BASE,{'limit':30,'offset':offset})
                         items=data.get('items');more=data.get('has_more')
                         if not isinstance(items,list) or type(more) is not bool or data.get('offset',offset)!=offset or more and not items:raise ValueError('分页不完整，旧词库保留')
                         rows=[]
-                        with closing(sqlite3.connect(path)) as db:known=dict(db.execute('SELECT slug,updated FROM wiki_sync'))
+                        size_before=len(seen)
+                        unchanged_before=job['unchanged']
+                        times=[revision_time(i.get('updated_at')) if isinstance(i,dict) else None for i in items]
+                        if incremental and times:
+                            if any(t is None for t in times) or times[0]>previous_time or any(a<b for a,b in zip(times,times[1:])):
+                                incremental=False;job['scan']='full'
+                            else:previous_time=times[-1]
                         for item in items:
                             if not isinstance(item,dict) or not item.get('slug'):raise ValueError('词条列表缺少编号')
                             slug=str(item['slug'])
-                            if slug in seen:raise ValueError('列表分页重复，未切换词库')
+                            if slug in seen:continue
                             seen.add(slug);self.state['job']['read']+=1
-                            if known.get(slug)==str(item.get('updated_at') or ''):continue
-                            detail=await self.fetch(session,API_BASE+'/'+quote(slug,safe=''))
-                            if not isinstance(detail.get('item'),dict) or str(detail['item'].get('slug') or '')!=slug:raise ValueError('词条详情不完整或编号不匹配')
-                            rows.append({'item':detail['item'],'updated':item.get('updated_at') or ''})
+                            stamp=str(item.get('updated_at') or '')
+                            if stamp and known.get(slug)==stamp:
+                                job['unchanged']+=1;continue
+                            if seed_has_body(legacy.get(slug),item):
+                                row={'item':item,'updated':stamp};job['seed_reused']+=1
+                            else:
+                                try:row=await self.detail_row(session,item)
+                                except (TimeoutError,aiohttp.ClientConnectionError):
+                                    deferred.append(item);job['deferred']+=1
+                                    if len(deferred)>8:raise ConnectionError('多条详情无法连接，已缓存成功结果，将稍后再试')
+                                    continue
+                                job['details']+=1
+                            rows.append(row)
                             if len(rows)>=16:await threaded(self.merge,path,rows);rows=[]
                         if rows:await threaded(self.merge,path,rows)
                         self.state['job']['pages']+=1;await self.save()
                         if not more:break
+                        if len(seen)==size_before:raise ValueError('连续分页没有新编号，保留原词库')
+                        # Empty query is documented newest-first. Keep reading through
+                        # timestamp ties. Only a whole, previously verified page can stop a scan.
+                        if incremental and len(items)==30 and times[0]<cutoff and job['unchanged']-unchanged_before==len(items):
+                            stopped_early=True;break
                         offset+=len(items)
+                    for item in deferred:
+                        try:row=await self.detail_row(session,item)
+                        except (TimeoutError,aiohttp.ClientConnectionError) as exc:
+                            raise ConnectionError('详情补取仍超时：'+item['slug']) from exc
+                        await threaded(self.merge,path,[row]);job['details']+=1;job['deferred']-=1
+                if not seen:raise ValueError('在线词库为空，保留当前词库')
+                if not stopped_early:
+                    await threaded(mark_full,path,self.clock())
+                if not job['updated'] and not job['added'] and self.state['active']:
+                    self.state['last_success']=self.clock()
+                    if not stopped_early:self.state.update(full_scan_version=self.state['active'],full_scan_at=self.clock())
+                    job.update(state='completed',finished=self.clock(),reason='已核对最近更新，词条均为最新' if stopped_early else '已核对全部分页，词条均为最新');return
             self.state['job']['state']='validating';await self.publish(path)
         except asyncio.CancelledError:
             if self.state['active']!=path.stem:self.state['job'].update(state='cancelled',reason='更新已取消，原词库继续使用')
@@ -286,7 +395,9 @@ class WikiUpdater:
             if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',when):continue
             due=now if now.strftime('%H:%M')>=when else now-timedelta(days=1)
             day=due.date().isoformat()
-            if self.state.get('last_schedule_day')==day:continue
+            if self.state.get('last_schedule_day')==day:
+                job=self.state.get('job') or {}
+                if job.get('state') not in ('failed','interrupted') or self.clock()-float(self.state.get('last_check') or 0)<3600:continue
             if self.task and not self.task.done():continue
             self.state['last_schedule_day']=day;await self.save();await self.begin()
 

@@ -939,6 +939,7 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
             if memory_life and not command:
                 memory_life.observe(umo,incoming['message_id'],text,str(event.get_sender_id()))
             from .speaker_context import recent_speakers
+            from .meme_index import speaker_context
             bind_request(umo, recent_speakers([r for r in rows if time.time()-r['time']<7200][-6:],bool(getattr(event,'get_group_id',lambda:'')())),rows[-1]['management'],review_settings=self.review_settings(event))
             bind_current(event)
             snapshot = [dict(r) for r in rows if time.time() - r["time"] < 7200]
@@ -948,7 +949,7 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
                     and not (event.get_group_id() and self._cfg('group_flow_enabled', True))
                     and self._cfg("meme_context_enabled", True) and self._cfg("meme_memory_enabled", True)
                     and hasattr(self, "_meme_prefetch")):
-                self._meme_prefetch.start(event, text, [r["text"] for r in snapshot[-4:]])
+                self._meme_prefetch.start(event, text, speaker_context(event,snapshot,time.time()))
             if len(self._recent_messages) > 100:
                 oldest = min(self._recent_messages, key=lambda k: self._recent_messages[k][-1]["time"])
                 self._recent_messages.pop(oldest, None)
@@ -978,7 +979,8 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
             return
         if self._cfg('meme_context_enabled', True) and self._cfg('meme_memory_enabled', True):
             recent = event.get_extra('qqbot_meme_recent') or []
-            self._meme_prefetch.start(event, event.get_message_str() or '', [r['text'] for r in recent[-4:]])
+            from .meme_index import speaker_context
+            self._meme_prefetch.start(event, event.get_message_str() or '', speaker_context(event,recent,time.time()))
 
     @filter.on_llm_request(priority=-100)
     @metric_timed('context_prepare_ms')
@@ -1137,15 +1139,17 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
         if group_entry:
             req.system_prompt += "\n以下是当前群已确认的词义，仅作释义参考：" + json.dumps(group_entry, ensure_ascii=False)
         elif meme_enabled:
+            from .meme_index import speaker_context
+            same_speaker=speaker_context(event,recent,time.time())
             waiting = time.monotonic()
             if optimized:
-                notes = [{"status": "remembered", "entry": row} for row in self._memory.contextual(event.get_message_str() or text, [r['text'] for r in recent[-4:]])]
+                notes = [{"status": "remembered", "entry": row} for row in self._memory.contextual(event.get_message_str() or text, same_speaker)]
                 if getattr(self, '_learning', None):
                     self._learning.enqueue_meme(event.get_message_str() or text, [r['text'] for r in recent[-4:]], event.unified_msg_origin)
             else:
-                notes = await self._meme_prefetch.get(event, text, [r["text"] for r in recent[-4:]])
+                notes = await self._meme_prefetch.get(event, text, same_speaker)
                 seen = {n.get('entry',{}).get('phrase') for n in notes}
-                notes += [{'status':'remembered','entry':r} for r in self._memory.contextual(event.get_message_str() or text, [r['text'] for r in recent[-4:]]) if r['phrase'] not in seen]
+                notes += [{'status':'remembered','entry':r} for r in self._memory.contextual(event.get_message_str() or text, same_speaker) if r['phrase'] not in seen]
             self._audit('meme_wait', {'elapsed_ms': int((time.monotonic() - waiting) * 1000)})
             usage=getattr(self,'_meme_usage',None)
             if usage:
@@ -1159,7 +1163,7 @@ class Main(ReplyPipelineMixin, PanelMixin, star.Star):
                 if scope:scope['character']=state
                 if selected:req.system_prompt+=USAGE_RULE
             if notes:
-                req.system_prompt += MEME_RULE + "\n梗记忆候选：\n" + json.dumps([{ 'status':n.get('status'), 'entry':{k:v for k,v in n.get('entry',{}).items() if k in {'phrase','meaning','usage','examples','provenance','intent','avoid','adaptations','aliases','sources','applicable','retrieval_reason','retrieval_kind'}}} for n in notes[:3]], ensure_ascii=False, separators=(',',':'))
+                req.system_prompt += MEME_RULE + "\n梗记忆候选：\n" + json.dumps([{ 'status':n.get('status'), 'entry':{k:v for k,v in n.get('entry',{}).items() if k in {'phrase','meaning','usage','examples','provenance','intent','avoid','adaptations','aliases','sources','applicable','retrieval_reason','retrieval_kind','retrieval_anchor'}}} for n in notes[:3]], ensure_ascii=False, separators=(',',':'))
         req.system_prompt=finish_generation_prompt(req.system_prompt+voice_note(state),state,incoming)
         event.set_extra('qqbot_model_started', time.monotonic())
         if optimized and getattr(self, '_work', None): self._work.mark(event, 'model_start')

@@ -28,8 +28,9 @@ FUNCTIONAL_RULES='\n'.join(FUNCTIONAL_STYLE.strip().splitlines()[:4])+'''
 只输出最终回复，不输出内部思考、协议或检查过程。'''+CONTEXT_FIDELITY
 
 def functional_style(state=None):
+    from .review_contract import FIRST_DRAFT
     state=state if state is not None else _bound.get() or {}
-    return FUNCTIONAL_RULES if state.get('persona_centralized') else FUNCTIONAL_STYLE
+    return (FUNCTIONAL_RULES if state.get('persona_centralized') else FUNCTIONAL_STYLE)+'\n'+FIRST_DRAFT
 
 def generation_example(text,state=None):
     """At most one relevant contrast. Examples teach intent, not a rotating script."""

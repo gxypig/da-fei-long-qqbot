@@ -267,6 +267,7 @@ class ReplyReviewer:
                 if urls and reply_urls(value)!=urls:issues.append('必须逐字保留给定网址')
                 return issues
             alternate = None
+            previous_goals = []
             async with asyncio.timeout_at(started+self.timeout):
                 for attempt in range(3):
                     issues=local_issues(candidate)
@@ -308,6 +309,9 @@ class ReplyReviewer:
                     if mode=='management' or attempt==2:raise ValueError('No approved replacement')
                     corrections=goals(data,candidate,issues)
                     if not corrections:raise ValueError('No actionable review findings')
+                    from .review_contract import retain_goals
+                    corrections=retain_goals(previous_goals,corrections)
+                    previous_goals=corrections
                     # No old answer, previous verdict, self-certificate or chain
                     # of critique is visible in the writer's clean context.
                     writer=LANGUAGE_REWRITE if plain_classical else WRITER

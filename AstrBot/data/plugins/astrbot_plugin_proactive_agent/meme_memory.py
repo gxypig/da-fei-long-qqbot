@@ -148,7 +148,7 @@ class MemeMemory:
         primary=(self.wiki.index.search(text,recent,limit=6,direct_only=direct_only,exclude=excluded)
             if self.wiki and self.wiki.index else [])
         rows=local+primary
-        rows.sort(key=lambda r:(r['retrieval_kind']=='direct',r.get('provenance')=='custom',r['retrieval_score'],len(r['phrase'])),reverse=True)
+        rows.sort(key=lambda r:(r['retrieval_kind']=='direct',{'strong':2,'medium':1}.get(r.get('retrieval_confidence'),0),r.get('provenance')=='custom',r['retrieval_score'],len(r['phrase'])),reverse=True)
         return rows[:3]
 
     def _with_understanding(self,row):
@@ -332,7 +332,12 @@ class MemeMemory:
             return removed
 
     async def lookup(self, phrase, origin):
-        phrase = normalize(phrase)
+        try:phrase=normalize(phrase)
+        except ValueError:
+            primary=self.wiki.exact(phrase) if self.wiki else None
+            if not primary:raise
+            self.stats['memory_hits']+=1
+            return {'status':'remembered','entry':self._with_understanding(primary)}
         key = phrase.casefold()
         # Coalesce the SAME meme; unrelated chats and cached facts never queue behind it.
         async with self._key_lock("lookup:" + key):

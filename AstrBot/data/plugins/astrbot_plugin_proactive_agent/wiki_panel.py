@@ -38,8 +38,12 @@ async def wiki_api(plugin):
         query=request.args.get('q','').strip();source=request.args.get('source','all')
         if len(query)>100 or source not in {'all','wiki','custom','learned'}:raise ValueError('搜索或来源不正确')
         if request.args.get('phrase'):
-            phrase=normalize(request.args['phrase']);local=memory.entries.get(phrase.casefold())
-            entry=local if local and local.get('provenance')=='custom' else memory.wiki.exact(phrase) if memory.wiki else local
+            phrase=request.args['phrase'].strip()
+            primary=memory.wiki.exact(phrase) if memory.wiki else None
+            if not primary:phrase=normalize(phrase)
+            local=memory.entries.get(phrase.casefold())
+            if primary and not local:local=memory.entries.get(primary['phrase'].casefold())
+            entry=local if local and local.get('provenance')=='custom' else primary
             entry=entry or local
             if not entry:return jsonify(status='error',message='未找到词条'),404
             return jsonify(status='ok',data={'entry':memory._with_understanding(entry),'detail':memory.wiki.detail(phrase) if memory.wiki else None,

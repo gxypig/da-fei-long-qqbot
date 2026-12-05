@@ -1,12 +1,28 @@
 """Receipt-driven joke opportunities and an auditable, idle-only semantic check."""
-import asyncio,copy,hashlib,random,time,uuid
+import asyncio,copy,hashlib,random,re,time,uuid
 from .record_store import AsyncRecordStore
-from .meme_index import contains,fold,SERIOUS,strings
+from .meme_index import contains,fold,SERIOUS,PRACTICAL,PREFERENCE,strings
 
-USAGE_RULE='''\n【本轮梗语境】候选是理解材料，不是必须使用的任务。先理解态度和指向，适合才自然接住或改编；每轮最多采用一个。直接抛梗通常接话，不展开词典解释；明确询问含义时可解释。严肃求助、难过、停止玩笑时不强行玩梗。没有合适候选就正常回答。不要对用户提候选、概率或计数。'''
+USAGE_RULE='''\n【本轮梗语境】候选是理解材料，不是必须使用的任务。先理解态度和指向，适合才自然接住或改编；每轮最多采用一个。优先借梗里的语气或句式接眼前的事，对准同一人和同一处境。不需要报梗名、复述来历或把候选当作对方亲历，移除梗后仍须答到点上。直接抛梗通常接话，不展开词典解释；明确询问含义时可解释。严肃求助、难过、停止玩笑时不强行玩梗。没有合适候选就正常回答。不要对用户提候选、概率或计数。'''
 ASSESS_SYSTEM='''你在后台核对已经发送的聊天是否自然使用了给定梗。不是见到关键词就算使用，也不要修改已发送事实。结合用户话语、含义、用法和禁止场景判断；自然改编允许不含原词。只返回JSON：{"uses":[{"phrase":"候选原名","evidence":"从已发送原文逐字摘取的证据","fit":true,"reason":"语境和指向为什么成立"}]}。没有使用则空列表；fit为false表示确实用了但语境不合适。不得虚构证据。'''
 
 def key(origin):return '__session__:'+hashlib.sha256(str(origin).encode()).hexdigest()
+
+_PLAYFUL_IMAGE=re.compile(r'(?:怕不是|简直像|活像|莫非是)([^，。！？?!\n]{2,18}?)(?:了吧|吧|似的|一样|[，。！？?!\n]|$)')
+_INVITED_QUOTE=re.compile(r'(?:接个?梗|接下句|接一句|玩个梗)[：:，,\s]*[「“"]([^」”"\n]{2,24})[」”"]')
+
+def turn_callback(text):
+    """Use a speaker's own comparison when no dictionary sense fits."""
+    if len(text)>180 or re.search(r'https?://|报错|安全吗|怎么办|怎么修',text):return None
+    match=_INVITED_QUOTE.search(text)
+    if not match and re.search(r'哈哈|笑死|绷不住|笑喷|笑疯|乐死|土豆|仓鼠|成精|开光|显灵|蜗牛|鸽子精',text):
+        match=_PLAYFUL_IMAGE.search(text)
+    if not match:return None
+    image=match.group(1).strip()
+    return {'phrase':image,'meaning':'本轮发言人用的说法','provenance':'current_turn',
+            'usage':'沿用发言人的比喻或按点名的原话接半句，对准同一件事；不解释出处，不臆造经历。',
+            'retrieval_kind':'context','retrieval_confidence':'strong',
+            'retrieval_anchor':text,'retrieval_reason':'发言人自己给出的玩笑素材'}
 
 class MemeUsage:
     def __init__(self,path,generate=None,busy=lambda:False,rng=None):
@@ -27,21 +43,30 @@ class MemeUsage:
         origin=event.unified_msg_origin;state=self.store.rows.get(key(origin),{})
         candidates=[];reason='no_relevant_candidate';mode='none'
         character=event.get_extra('qqbot_character') or {}
-        if character.get('mood') in {'serious','stop'} or SERIOUS.search(text):reason='serious_or_stop'
-        elif rows:
+        if character.get('mood') in {'serious','stop'} or SERIOUS.search(text) or PRACTICAL.search(text):reason='serious_or_stop'
+        else:
+            if not any(r.get('retrieval_kind')=='direct' or r.get('retrieval_confidence') in ('strong','medium') for r in rows):
+                callback=turn_callback(text)
+                if callback:rows=[callback,*rows[:2]]
+        if reason!='serious_or_stop' and rows:
             direct=[r for r in rows if r.get('retrieval_kind')=='direct']
-            if direct:candidates=direct[:3];mode='direct';reason='direct_reply'
+            if direct:candidates=direct[:1];mode='direct';reason='direct_reply'
+            elif PREFERENCE.search(text):reason='answer_preference'
             else:
                 recent=state.get('replies',[])[-20:];sequence=state.get('sequence',0)
                 used={fold(p) for r in recent for p in r.get('uses',[])}
                 # Pending inference reserves only a possibility, never counts it as use.
                 reserved={fold(p) for r in recent if r.get('assessment')=='pending' for p in r.get('candidates',[])}
                 last=max([r.get('sequence',0) for r in recent if r.get('active_use') or r.get('active_pending')]+[-100])
-                eligible=[r for r in rows if fold(r.get('phrase')) not in used|reserved]
-                if sequence-last<3:reason='confirmed_reply_gap'
+                grounded=[r for r in rows if r.get('retrieval_confidence')!='weak']
+                eligible=[r for r in grounded if fold(r.get('phrase')) not in used|reserved]
+                confidence=eligible[0].get('retrieval_confidence') if eligible else None
+                chance={'strong':.82,'medium':.58}.get(confidence,.4)
+                if not grounded:reason='weak_context'
                 elif not eligible:reason='recent_twenty_repeat'
-                elif self.rng()>=.4:reason='natural_opportunity_not_drawn'
-                else:candidates=eligible[:3];mode='active';reason='natural_opportunity'
+                elif sequence-last<(2 if confidence=='strong' else 3):reason='confirmed_reply_gap'
+                elif self.rng()>=chance:reason='natural_opportunity_not_drawn'
+                else:candidates=eligible[:1];mode='active';reason='natural_opportunity'
         job=event.get_extra('qqbot_reply_job')
         plan={'id':uuid.uuid4().hex,'origin':origin,'job_id':getattr(job,'id',None),'at':time.time(),
               'input':str(text)[:1800],'mode':mode,'reason':reason,'candidates':copy.deepcopy(candidates),
