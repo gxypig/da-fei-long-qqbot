@@ -1,7 +1,7 @@
 """Receipt-driven joke opportunities and an auditable, idle-only semantic check."""
 import asyncio,copy,hashlib,random,re,time,uuid
 from .record_store import AsyncRecordStore
-from .meme_index import contains,fold,SERIOUS,PRACTICAL,PREFERENCE,strings
+from .meme_index import contains,fold,SERIOUS,PRACTICAL,PREFERENCE,FACT_QUERY,strings
 
 USAGE_RULE='''\n【本轮梗语境】候选是理解材料，不是必须使用的任务。先理解态度和指向，适合才自然接住或改编；每轮最多采用一个。优先借梗里的语气或句式接眼前的事，对准同一人和同一处境。不需要报梗名、复述来历或把候选当作对方亲历，移除梗后仍须答到点上。直接抛梗通常接话，不展开词典解释；明确询问含义时可解释。严肃求助、难过、停止玩笑时不强行玩梗。没有合适候选就正常回答。不要对用户提候选、概率或计数。'''
 ASSESS_SYSTEM='''你在后台核对已经发送的聊天是否自然使用了给定梗。不是见到关键词就算使用，也不要修改已发送事实。结合用户话语、含义、用法和禁止场景判断；自然改编允许不含原词。只返回JSON：{"uses":[{"phrase":"候选原名","evidence":"从已发送原文逐字摘取的证据","fit":true,"reason":"语境和指向为什么成立"}]}。没有使用则空列表；fit为false表示确实用了但语境不合适。不得虚构证据。'''
@@ -52,6 +52,7 @@ class MemeUsage:
             direct=[r for r in rows if r.get('retrieval_kind')=='direct']
             if direct:candidates=direct[:1];mode='direct';reason='direct_reply'
             elif PREFERENCE.search(text):reason='answer_preference'
+            elif FACT_QUERY.search(text):reason='answer_factual_question'
             else:
                 recent=state.get('replies',[])[-20:];sequence=state.get('sequence',0)
                 used={fold(p) for r in recent for p in r.get('uses',[])}

@@ -26,6 +26,10 @@ class ConversationFit(unittest.TestCase):
         self.assertEqual(callback['provenance'],'current_turn')
         self.assertIn(callback['phrase'],original)
         self.assertFalse(selected('他怕不是忘了报告吧'))
+        service=object.__new__(MemeUsage);service.rng=lambda:0
+        service.store=SimpleNamespace(rows={},put=lambda *args:None)
+        weak_fit=[{'phrase':'无关词条','retrieval_kind':'context','retrieval_confidence':'medium'}]
+        self.assertFalse(service.choose(Event(),weak_fit,'明天会下雨吗？我没有告诉你我在哪'))
 
     def test_continuation_requires_same_person_and_fresh_evidence(self):
         event=SimpleNamespace(get_sender_id=lambda:'A',message_obj=SimpleNamespace(message_id='3'))
