@@ -1,3 +1,5 @@
+from pathlib import PureWindowsPath
+
 from .common import (
     Any,
     logger,
@@ -314,14 +316,15 @@ class UtilityMixin:
         name = Path(filename.replace("\\", "/")).name.strip()
         if not name or name in {".", ".."}:
             return ""
-        safe_chars = []
-        for ch in name:
-            if ch.isalnum() or ch in {" ", ".", "-", "_", "(", ")", "[", "]"}:
-                safe_chars.append(ch)
-            else:
-                safe_chars.append("_")
-        safe_name = "".join(safe_chars).strip(" ._")
-        return safe_name or ""
+        clean = "".join(ch if ch.isprintable() and ch not in '<>:"/\\|?*' else "_" for ch in name)
+        stem, dot, extension = clean.rstrip(" .").rpartition(".")
+        if dot:
+            safe_name = (stem.strip(" .") or "image") + dot + extension
+        else:
+            safe_name = extension.strip(" .")
+        if safe_name and PureWindowsPath(safe_name).is_reserved():
+            safe_name = "_" + safe_name
+        return safe_name
 
     def _unique_upload_rel_path(self, folder: str, filename: str) -> str:
         base = Path(filename).stem or "image"

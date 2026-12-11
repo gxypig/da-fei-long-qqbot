@@ -1,4 +1,4 @@
-from .common import Any, GLOBAL_TAGS_CONFIG_KEY, PLUGIN_NAME, Path, logger, time
+from .common import Any, COLLECTED_LIBRARY_SOURCE, GLOBAL_TAGS_CONFIG_KEY, MANUAL_LIBRARY_SOURCE, PLUGIN_NAME, Path, logger, time
 
 
 class ImageManagementMixin:
@@ -136,7 +136,17 @@ class ImageManagementMixin:
             "rel_path": rel_path,
         }
 
-    def _caption_library_image_item(self, item: dict[str, Any]) -> dict[str, Any]:
+    def _gallery_exclusion(self, item, rel_path, hidden, include_collected):
+        if rel_path in hidden:
+            return "已手动隐藏"
+        source = self._library_source_for_rel_path(rel_path, item)
+        if source == COLLECTED_LIBRARY_SOURCE and not include_collected:
+            return "固化图库尚未启用聊天配图"
+        if source != MANUAL_LIBRARY_SOURCE and item.get("caption_status") != "done" and not (item.get("captioned_at") and item.get("auto_tags")):
+            return "等待导入完成"
+        return ""
+
+    def _caption_library_image_item(self, item: dict[str, Any], *, hidden=None, include_collected=None) -> dict[str, Any]:
         rel_path = self._norm_rel_path(item.get("rel_path"))
         image_id = str(item.get("id") or self._image_id(rel_path))
         digest=item.get('sha256');semantic=item.get('caption_semantic') or {};task={};disabled=False
@@ -148,10 +158,14 @@ class ImageManagementMixin:
             task=memory.store.rows.get('task:'+str(digest),{})
             disabled=memory.store.rows.get('feedback:'+str(digest),{}).get('disabled',False)
         status=('manual' if semantic.get('status')=='manual' else 'recognized') if semantic.get('version')==2 else 'failed' if task.get('status')=='failed' or item.get('caption_status')=='failed' else 'pending' if task.get('status') in {'pending','running'} or item.get('caption_status') in {'pending','running'} else 'tags_only'
-        try:
-            from data.plugins.astrbot_plugin_proactive_agent.image_semantics import automatic
-            auto=not disabled and automatic(semantic) and semantic.get('content_hash')==digest
-        except ImportError:auto=False
+        caption_status = item.get("caption_status")
+        if hidden is None:
+            hidden = self._hidden_rel_paths()
+        if include_collected is None:
+            include_collected = self._auto_collection_config().get("include_in_features")
+        reason = self._gallery_exclusion(item, rel_path, hidden, include_collected)
+        if disabled:
+            reason = "已按使用反馈停用自动配图"
         return {
             "id": image_id,
             "rel_path": rel_path,
@@ -168,7 +182,8 @@ class ImageManagementMixin:
             "updated_at": self._to_int(item.get("updated_at"), 0),
             "mtime": self._to_int(item.get("mtime"), 0),
             "size": self._to_int(item.get("size"), 0),
-            "semantic_status":status,"automatic_eligible":auto,
+            "semantic_status":status,"automatic_eligible":not reason,
+            "caption_status":caption_status,"automatic_reason":reason,
             "semantic_summary":{k:semantic.get(k) for k in ('description','reliable_text','actions','target','image_type','conditions','exclusions','version')},
             "thumbnail_url": f"/api/plug/{PLUGIN_NAME}/caption_image/{image_id}",
         }

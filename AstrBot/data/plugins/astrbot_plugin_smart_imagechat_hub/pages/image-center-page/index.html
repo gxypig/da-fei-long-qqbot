@@ -61,6 +61,7 @@
         <div class="message-row">
           <p id="messageText" class="message-text">正在读取后台状态...</p>
           <button id="refreshButton" type="button" class="secondary">刷新</button>
+          <button id="retryCaptionButton" type="button" class="secondary is-hidden">重试识别</button>
         </div>
         <p id="completeHint" class="complete-hint is-hidden">
           请点击 [上传新图片] 按钮更新图库，本插件会自动为新图片分配标签。<br>
@@ -1126,7 +1127,7 @@
             <div id="uploadGlobalTagChoices" class="global-tag-choices"></div>
           </div>
 
-          <p id="uploadMessage" class="editor-message"></p>
+          <p id="uploadMessage" class="editor-message" role="status"></p>
         </div>
       </section>
     </div>

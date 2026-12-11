@@ -232,10 +232,10 @@ class ReplyPipelineMixin:
         from .emoji_match import SYSTEM,shortcut,accepted,fingerprint,contradiction
         state=character or event.get_extra('qqbot_character') or {}
         candidates=[r for r in candidates if not contradiction(final_text,state,r)][:30]
-        # The local gate already checked hash/version/OCR confidence/type.
-        # Keep all matching facts, omit duplicated OCR and storage metadata.
-        fields=('description','reliable_text','emotion','intensity','actions','target','conditions','exclusions','relationship')
-        items=[{'id':str(r['id']),'semantic':{k:r['semantic'].get(k) for k in fields}} for r in candidates]
+        fields=('description','reliable_text','text_complete','image_type','emotion','intensity','actions','target','conditions','exclusions','relationship')
+        items=[{'id':str(r['id']), 'filename':str(r.get('filename') or '')[:160],
+                'tags':(r.get('tags') or [])[:24],
+                'semantic':{k:r.get('semantic',{}).get(k) for k in fields}} for r in candidates]
         digest=fingerprint(final_text)
         async def choose():
             for item in candidates:

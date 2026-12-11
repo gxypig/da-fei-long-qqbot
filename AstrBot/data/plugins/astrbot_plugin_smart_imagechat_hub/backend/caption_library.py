@@ -43,6 +43,7 @@ class CaptionLibraryMixin:
         caption_mode: str = "background",
         initial_global_tags_by_rel_path: dict[str, list[str]] | None = None,
         only_rel_paths: set[str] | None = None,
+        retry_failed_uploads: bool = False,
     ) -> None:
         async with self._lock:
             initial_global_tags_by_rel_path = initial_global_tags_by_rel_path or {}
@@ -202,7 +203,11 @@ class CaptionLibraryMixin:
                     }
                 )
 
-                if needs_caption and caption_mode == "blocking":
+                if content_changed or force or retry_failed_uploads:
+                    item.pop("upload_caption_failed", None)
+                if item.get("upload_caption_failed"):
+                    item["caption_status"] = "failed"
+                elif needs_caption and caption_mode == "blocking":
                     auto_tags = await self._caption_image(abs_path)
                     semantic=getattr(auto_tags,'semantic',None)
                     if semantic and semantic.get('content_hash')==digest:item['caption_semantic']=semantic
@@ -535,6 +540,8 @@ class CaptionLibraryMixin:
         else:
             snapshot["running"] = False
         snapshot["pending_images"] = pending_count
+        snapshot["failed_uploads"] = sum(1 for item in self._index.get("images", {}).values()
+                                        if isinstance(item, dict) and item.get("upload_caption_failed"))
         snapshot["running_images"] = running_count
         snapshot["library_images"] = self._index_image_count()
         snapshot["updated_at"] = snapshot.get("updated_at") or int(time.time())
@@ -548,12 +555,14 @@ class CaptionLibraryMixin:
         snapshot["imagebed_import"] = self._imagebed_import_status_snapshot()
         return snapshot
 
-    def _caption_library_snapshot(self) -> dict[str, Any]:
+    def _caption_library_snapshot(self, *, include_unfinished_uploads: bool = True) -> dict[str, Any]:
         images = self._index.get("images", {})
         manual_items = []
         solidified_items = []
         external_items = []
         imagebed_items = []
+        hidden = self._hidden_rel_paths()
+        include_collected = self._auto_collection_config().get("include_in_features")
         if isinstance(images, dict):
             for item in images.values():
                 if not isinstance(item, dict):
@@ -561,12 +570,14 @@ class CaptionLibraryMixin:
                 rel_path = self._norm_rel_path(item.get("rel_path"))
                 if not rel_path:
                     continue
-                if item.get("caption_status") != "done":
+                if item.get("caption_status") != "done" and (
+                    not include_unfinished_uploads or self._library_source_for_rel_path(rel_path, item) != MANUAL_LIBRARY_SOURCE
+                ):
                     continue
                 # The watcher reconciles the filesystem; serving metadata must
                 # not resolve/stat hundreds of originals on the server loop.
                 # Actual preview/send/delete paths still validate containment.
-                library_item = self._caption_library_image_item(item)
+                library_item = self._caption_library_image_item(item, hidden=hidden, include_collected=include_collected)
                 source = library_item.get("library_source", MANUAL_LIBRARY_SOURCE)
                 if source == COLLECTED_LIBRARY_SOURCE:
                     solidified_items.append(library_item)
@@ -579,7 +590,7 @@ class CaptionLibraryMixin:
 
         sort_key = (
             lambda item: (
-                self._to_int(item.get("captioned_at"), 0),
+                self._to_int(item.get("captioned_at") or item.get("mtime"), 0),
                 self._to_int(item.get("updated_at"), 0),
             )
         )
@@ -616,7 +627,7 @@ class CaptionLibraryMixin:
         }
 
     def _library_items_for_source(self, source: str = "") -> list[dict[str, Any]]:
-        snapshot = self._caption_library_snapshot()
+        snapshot = self._caption_library_snapshot(include_unfinished_uploads=False)
         if source == COLLECTED_LIBRARY_SOURCE:
             return snapshot.get("solidified_images", [])
         if source == EXTERNAL_LIBRARY_SOURCE:
@@ -1185,6 +1196,8 @@ class CaptionLibraryMixin:
                 continue
             if item.get("caption_status") not in waiting_statuses:
                 continue
+            if item.get("upload_caption_failed"):
+                continue
             if self._is_paused_external_caption_item(item):
                 continue
             if self._is_paused_imagebed_caption_item(item):
@@ -1239,10 +1252,9 @@ class CaptionLibraryMixin:
                 "自动标签进程失败。失败的图床同步图像仍保留在“导入进程”栏目中，"
                 "需要重新点击“开始”按钮进行标签生成。"
             )
-        return (
-            "自动标签进程失败。失败的手动上传图像已移除，"
-            "需要重新上传图片。"
-        )
+        if source == "recaption":
+            return "重新识别失败，原图和已有标签已保留。"
+        return "已保存上传的原图。识别失败，可在处理中心点击“重试识别”。"
 
     def _rollback_caption_failed_item(
         self,
@@ -1264,11 +1276,9 @@ class CaptionLibraryMixin:
         if source == COLLECTED_LIBRARY_SOURCE:
             self._restore_caption_failed_solidified_item_to_pool(item, rel_path)
             return source
-        self._delete_image(
-            str(item.get("id") or self._image_id(rel_path)),
-            source=MANUAL_LIBRARY_SOURCE,
-            sync_after=False,
-        )
+        item["caption_status"] = "failed"
+        item["upload_caption_failed"] = True
+        item["updated_at"] = int(time.time())
         return MANUAL_LIBRARY_SOURCE
 
     def _restore_caption_failed_solidified_item_to_pool(

@@ -353,7 +353,7 @@ class WebApiMixin:
         )
 
     async def caption_start_api(self):
-        await self._sync_library(caption_mode="background")
+        await self._sync_library(caption_mode="background", retry_failed_uploads=True)
         return jsonify({"status": "ok", "data": self._caption_progress_snapshot()})
 
     async def caption_library_api(self):

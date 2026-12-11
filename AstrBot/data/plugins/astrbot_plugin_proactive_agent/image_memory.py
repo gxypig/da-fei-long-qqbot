@@ -83,8 +83,15 @@ class ImageMemory:
         for item in items:
             digest=item.get('content_hash');row=self.store.rows.get(digest,{})
             if not digest or digest in recent or self.store.rows.get('feedback:'+digest,{}).get('disabled'):continue
-            semantic=row.get('semantic') or item.get('semantic') or {}
-            if semantic.get('content_hash')!=digest or not automatic(semantic):continue
+            semantic = row.get('semantic') or item.get('semantic') or {}
+            if semantic.get('content_hash') != digest:
+                # An old description must never be attached to a replaced file.
+                if not item.get('gallery_candidate'):
+                    continue
+                gallery_facts = item.get('semantic') or {}
+                semantic = gallery_facts if gallery_facts.get('content_hash') == digest else {}
+            if not item.get('gallery_candidate') and not automatic(semantic):
+                continue
             out.append({**item,'semantic':semantic})
         return out
 

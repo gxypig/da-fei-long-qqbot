@@ -112,15 +112,19 @@ class Tags(unittest.TestCase):
         self.assertEqual(progress[0]['remaining'],1)
 
     def test_recaption_failure_keeps_old_image_searchable(self):
+        from data.plugins.astrbot_plugin_smart_imagechat_hub.main import SmartImageSenderPlugin
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'old.png';path.write_bytes(b'placeholder')
             item={'rel_path':'old.png','caption_status':'failed','captioned_at':123,'auto_tags':['旧标签']}
-            plugin=SimpleNamespace(_index={'images':{'old':item}},_hidden_rel_paths=lambda:set(),_norm_rel_path=lambda x:x,
-                _library_source_for_rel_path=lambda *a:'manual',_abs_plugin_data_path=lambda x:path,
-                _image_id=lambda x:x,_tags_from_item=lambda x:x['auto_tags'],_normalize_tags=lambda x:x,_valid_global_tags=lambda x:x)
-            self.assertEqual(len(RetrievalMixin._library_candidates(plugin)),1)
+            plugin=object.__new__(SmartImageSenderPlugin)
+            plugin.data_dir=Path(folder)
+            plugin.config={}
+            plugin._index={'images':{'old':item}}
+            self.assertIn('旧标签', plugin._library_candidates()[0]['tags'])
             item['captioned_at']=0
-            self.assertEqual(RetrievalMixin._library_candidates(plugin),[])
+            self.assertTrue(plugin._library_candidates()[0]['gallery_candidate'])
+            item['library_source']='external_imported'
+            self.assertEqual(plugin._library_candidates(),[])
 
     def test_recaption_keeps_manual_edits_and_previous_tags(self):
         item={'auto_tags':['旧AI标签'],'manual_tags':['我的标签'],'tags':['我的标签'],

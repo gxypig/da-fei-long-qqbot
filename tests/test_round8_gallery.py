@@ -71,6 +71,40 @@ class Gallery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['status'], 'error')
         self.assertEqual(self.p._index['images'], {})
 
+    async def test_punctuation_filename_preserves_original_and_extension(self):
+        for filename in ["。。。.png", "！？.png", "🐉.png"]:
+            result = await self.upload({**self.payload, "filename": filename, "request_id": filename})
+            self.assertEqual(result["status"], "ok", result)
+            path = self.root / result["data"]["uploaded"][0]
+            self.assertEqual(path.name, filename)
+            self.assertEqual(path.read_bytes(), self.raw)
+        self.assertEqual(self.p._safe_upload_filename("../a:b.png"), "a_b.png")
+        self.assertEqual(self.p._safe_upload_filename("NUL.png"), "_NUL.png")
+
+    async def test_first_caption_failure_keeps_upload_visible_and_retryable(self):
+        await self.upload()
+        item = next(iter(self.p._index["images"].values()))
+        rel_path = item["rel_path"]
+        def card():
+            return self.p._caption_library_snapshot()["manual_images"][0]
+        self.assertEqual(card()["caption_status"], "pending")
+        self.assertTrue(card()["automatic_eligible"])
+        self.assertTrue(self.p._library_candidates()[0]["gallery_candidate"])
+        self.assertFalse(self.p._library_items_for_source())
+        self.p._rollback_caption_failed_item(item, rel_path)
+        await self.p._sync_library(caption_mode="none")
+        self.assertEqual(card()["caption_status"], "failed")
+        self.assertTrue(card()["automatic_eligible"])
+        self.assertTrue(self.p._library_candidates()[0]["gallery_candidate"])
+        self.assertEqual(self.p._caption_progress_snapshot()["failed_uploads"], 1)
+        self.assertEqual(self.p._pending_caption_rel_paths(), [])
+        self.assertEqual((self.root / rel_path).read_bytes(), self.raw)
+        async with self.app.test_request_context("/retry", method="POST"):
+            await self.p.caption_start_api()
+        self.assertEqual(self.p._pending_caption_rel_paths(), [rel_path])
+        self.assertEqual(card()["caption_status"], "pending")
+        self.assertEqual(item["selected_global_tags"], ["自定义"])
+
     async def test_compact_delta_never_scans_files(self):
         await self.upload()
         item = next(iter(self.p._index['images'].values())); item['caption_status'] = 'done'

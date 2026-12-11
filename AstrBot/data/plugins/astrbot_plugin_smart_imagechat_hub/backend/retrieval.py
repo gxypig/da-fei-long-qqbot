@@ -8,7 +8,6 @@ from .common import (
     Any,
     AstrMessageEvent,
     CaptionGenerationError,
-    COLLECTED_LIBRARY_SOURCE,
     DEFAULT_CAPTION_PROVIDER_CONFIG_KEY,
     Image,
     Plain,
@@ -176,6 +175,7 @@ class RetrievalMixin(LatencyEmojiMixin):
         if not isinstance(images, dict):
             return candidates
         hidden_rel_paths = self._hidden_rel_paths()
+        include_collected = self._auto_collection_config().get("include_in_features")
 
         for item in images.values():
             if not isinstance(item, dict):
@@ -183,15 +183,7 @@ class RetrievalMixin(LatencyEmojiMixin):
             rel_path = self._norm_rel_path(item.get("rel_path"))
             if not rel_path:
                 continue
-            if item.get("caption_status") != "done" and not (item.get("captioned_at") and item.get("auto_tags")):
-                continue
-            if (
-                self._library_source_for_rel_path(rel_path, item)
-                == COLLECTED_LIBRARY_SOURCE
-                and not self._auto_collection_config().get("include_in_features")
-            ):
-                continue
-            if rel_path in hidden_rel_paths:
+            if self._gallery_exclusion(item, rel_path, hidden_rel_paths, include_collected):
                 continue
             path = self._abs_plugin_data_path(rel_path)
             if not path.is_file():
@@ -205,6 +197,7 @@ class RetrievalMixin(LatencyEmojiMixin):
                     "auto_tags": self._normalize_tags(item.get("auto_tags", [])),
                     "manual_tags": self._normalize_tags(item.get("manual_tags", [])),
                     "content_hash": item.get("sha256"),
+                    "gallery_candidate": True,
                     "semantic": item.get("caption_semantic"),
                     "selected_global_tags": self._valid_global_tags(
                         item.get("selected_global_tags", [])

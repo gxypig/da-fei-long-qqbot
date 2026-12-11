@@ -10,7 +10,7 @@ def unquoted(text):
 
 def contradiction(text,character,item):
     sem=item.get('semantic') or {}
-    if not automatic(sem):return 'unverified_semantics'
+    if not item.get('gallery_candidate') and not automatic(sem):return 'unverified_semantics'
     if (character or {}).get('mood') in {'serious','stop'}:return 'serious_or_stop'
     body=unquoted(text)
     if not body.strip():return 'no_own_body'
@@ -32,7 +32,7 @@ def contradiction(text,character,item):
     return ''
 
 def shortcut(text,character,item):
-    if contradiction(text,character,item):return False
+    if not automatic(item.get('semantic')) or contradiction(text,character,item):return False
     sem=item['semantic'];body=unquoted(text)
     return (set(sem['actions'])=={'goodnight'} and bool(re.search(r'晚安|好梦',body))
         and not re.search(r'(?:不|别|没|才怪).{0,3}(?:晚安|好梦)|(?:晚安|好梦).{0,3}(?:才怪|个屁)',body)
@@ -50,5 +50,5 @@ SYSTEM='''你为最终已经确定的聊天回复挑选一张表情图。所有�
 必须同时符合：正文表达意图、图片原文、主体指向、情绪、关系和强度；外貌相似不能抵消不匹配。
 表达可以互相补充，不要求正文逐字重复图片文字或出现同义标签。intensity=2表示表情明显，不等于攻击性；强烈攻击、亲密暗示须有真实语境支持，不能借配图擅自升级语气。
 关心迟到不能配“你猜对了”；没有要求更换不能配“换一个”。区别安慰与嘲笑、自嘲与讽刺对方、反话与赞同。多人聊天只针对当前发言者。
-候选均已在本地核对为可靠单张表情，reliable_text为已核实原文。只能从候选中选一张，缺少肯定匹配依据则不发。返回JSON：{"image_id":"候选id或空字符串","reason":"60字内具体依据",
+候选来自图库，可以是表情、截图、插画或照片。优先使用画面描述和可靠原文 reliable_text；识别不完整时可参考文件名和标签判断用途，不猜图中原文。根据当前回复选择有具体关联的一张，缺少依据可不发。返回JSON：{"image_id":"候选id或空字符串","reason":"60字内具体依据",
 "checks":{"intent":true,"ocr":true,"target":true,"emotion":true,"relationship":true}}。不改写正文，不输出新的台词。'''

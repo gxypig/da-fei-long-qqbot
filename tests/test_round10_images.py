@@ -80,6 +80,22 @@ class ImageFacts(unittest.IsolatedAsyncioTestCase):
         self.mem.store.put(digest,{**row,'semantic_source':'gallery_legacy_tags'})
         self.assertNotIn('description',self.mem.details({'content_hash':digest}))
 
+    async def test_saved_gallery_candidates_match_using_available_evidence(self):
+        text = '这张画的颜色真好看'
+        gallery = {**item(image_type='illustration',confidence=.6,text_complete=False),
+                   'gallery_candidate':True,'tags':['插画'], 'filename':'这幅画.png'}
+        gallery['semantic']['actions'] = []
+        for facts in (gallery['semantic'], {}, {'content_hash':'another-file','description':'旧文件的内容'}):
+            candidates = self.mem.candidates([{**gallery,'semantic':facts}], 'test')
+            self.assertEqual(len(candidates),1)
+            candidate = candidates[0]
+            self.assertNotIn('旧文件的内容', str(candidate['semantic']))
+            self.assertFalse(shortcut('晚安',{},candidate))
+            self.assertTrue(accepted(text,{},candidate,decision(text)))
+            self.assertFalse(accepted(text,{},candidate))
+        self.mem.store.put('feedback:'+gallery['content_hash'],{'disabled':True})
+        self.assertEqual(self.mem.candidates([gallery], 'test'),[])
+
     async def test_original_image_endpoint_validates_exact_content(self):
         from quart import Quart
         from data.plugins.astrbot_plugin_proactive_agent.round2_panel import register_round2_panel

@@ -12,6 +12,7 @@ const els = {
   messageText: document.getElementById("messageText"),
   completeHint: document.getElementById("completeHint"),
   refreshButton: document.getElementById("refreshButton"),
+  retryCaptionButton: document.getElementById("retryCaptionButton"),
   openUploadButton: document.getElementById("openUploadButton"),
   libraryManageButton: document.getElementById("libraryManageButton"),
   tagCategoryButton: document.getElementById("tagCategoryButton"),
@@ -1076,15 +1077,19 @@ function readFileAsBase64(file) {
   });
 }
 
+const uploadRequestIds = new WeakMap();
 async function uploadImageFile(file, selectedGlobalTags = []) {
   if (file.size > 20 * 1024 * 1024) throw new Error("图片超过 20MB，请先缩小后上传");
   const contentBase64 = await readFileAsBase64(file);
+  if (!uploadRequestIds.has(file)) {
+    uploadRequestIds.set(file, Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join(""));
+  }
   return pluginApiPost("caption_upload_image", {
     filename: file.name || "image",
     mime_type: file.type || "",
     size: file.size || 0,
     content_base64: contentBase64,
-    request_id: crypto.randomUUID(),
+    request_id: uploadRequestIds.get(file),
     selected_global_tags: selectedGlobalTags,
   });
 }
@@ -1484,10 +1489,13 @@ async function closeCaptionErrorDialog() {
 function renderProgress(progress) {
   const percent = Math.max(0, Math.min(asInt(progress.percent), 100));
   const running = progress.running || progress.status === "running";
-  const complete = !running && progress.status === "done";
-  const standby = !uploadedInThisPageSession;
+  const savedFailures = asInt(progress.failed_uploads);
+  const showSavedFailures = savedFailures > 0 && !running && !progress.pending_images;
+  const complete = !running && !showSavedFailures && progress.status === "done";
+  const standby = !uploadedInThisPageSession && !running && !progress.pending_images && !progress.failed_uploads && ["idle", "done"].includes(progress.status);
+  els.retryCaptionButton.classList.toggle("is-hidden", !progress.failed_uploads);
 
-  setStatus(standby ? "standby" : progress.status);
+  setStatus(showSavedFailures ? "failed" : standby ? "standby" : progress.status);
   els.progressBar.style.width = `${percent}%`;
   els.progressBar.classList.toggle("is-running", running);
   els.percentText.textContent = `${percent}%`;
@@ -1498,7 +1506,9 @@ function renderProgress(progress) {
   els.currentImage.textContent = progress.current_image || "-";
   els.libraryCount.textContent = asInt(progress.library_images);
   els.updatedAt.textContent = formatTime(progress.updated_at);
-  els.messageText.textContent = progress.message || "暂无后台任务。";
+  els.messageText.textContent = showSavedFailures
+    ? `有 ${savedFailures} 张上传图片的原图已保存，点击“重试识别”可继续打标。`
+    : progress.message || "暂无后台任务。";
   if (standby) {
     els.completeHint.innerHTML = standbyHintHtml;
     els.completeHint.classList.remove("is-hidden");
@@ -1924,7 +1934,8 @@ function createGalleryIconButton(className, icon, label) {
 
 function semanticStatusLabel(image){
   const label=({tags_only:'只有标签',pending:'待识别',recognized:'已识别',manual:'人工确认',failed:'识别失败'})[image.semantic_status]||'只有标签';
-  return `${label} · ${image.automatic_eligible?'可参与自动配图':'仅供检索或等待可靠语义'}`;
+  const caption = {pending:"已保存，等待识别", running:"正在识别", failed:"识别失败，可重试"}[image.caption_status] || label;
+  return `${caption} · ${image.automatic_eligible ? '可参与自动配图' : (image.automatic_reason || '仅供检索')}`;
 }
 
 function createGalleryCard(image, isSelected, source = MANUAL_LIBRARY_SOURCE) {
@@ -2262,6 +2273,8 @@ function librarySignature(images, tags) {
         JSON.stringify(image?.selected_global_tags || []),
         JSON.stringify(image?.merged_tags || []),
         String(image?.semantic_status || ''),
+        String(image?.caption_status || ''),
+        String(image?.automatic_reason || ''),
         String(image?.automatic_eligible || false),
         JSON.stringify(image?.semantic_summary || {}),
       ].join("|"),
@@ -3483,6 +3496,12 @@ function refreshAll() {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = performRefreshAll().finally(() => { refreshInFlight = null; });
   return refreshInFlight;
+}
+async function refreshLatestLibrary() {
+  if (refreshInFlight) await refreshInFlight;
+  // A companion can finish visual recognition without changing the gallery index.
+  libraryRevision = "";
+  await refreshAll();
 }
 async function performRefreshAll() {
   try {
@@ -5565,9 +5584,8 @@ async function uploadImages() {
       els.uploadMessage.textContent = `正在上传 ${index + 1}/${files.length}：${file.name}`;
       try {
         const result = await uploadImageFile(file, selectedGlobalTags);
-        if (Array.isArray(result?.uploaded)) {
-          uploaded.push(...result.uploaded);
-        }
+        if (!result?.uploaded?.length) throw new Error(result?.message || "未收到保存回执，请先刷新图库核对");
+        uploaded.push(...result.uploaded);
         if (Array.isArray(result?.errors)) {
           errors.push(...result.errors);
         }
@@ -5582,14 +5600,11 @@ async function uploadImages() {
       }
     }
 
-    els.uploadInput.value = "";
+    if (!errors.length) els.uploadInput.value = "";
     els.uploadMessage.textContent = errors.length
-      ? `已上传 ${uploaded.length} 张，失败 ${errors.length} 个：${errors.join("；")}`
-      : `已上传 ${uploaded.length} 张，正在后台生成特征标签。`;
-    await refreshAll();
-    if (uploaded.length) {
-      closeUploadDialog();
-    }
+      ? `已确认保存 ${uploaded.length} 张，${errors.length} 项需要查看：${errors.join("；")}`
+      : `已保存 ${uploaded.length} 张到手动图库，关闭窗口即可查看图片和识别状态。`;
+    await refreshLatestLibrary();
   } finally {
     els.uploadButton.disabled = false;
     els.uploadInput.disabled = false;
@@ -5603,7 +5618,18 @@ async function uploadImages() {
   }
 }
 
-els.refreshButton.addEventListener("click", refreshAll);
+els.refreshButton.addEventListener("click", refreshLatestLibrary);
+els.retryCaptionButton.addEventListener("click", async () => {
+  els.retryCaptionButton.disabled = true;
+  try {
+    renderProgress(await pluginApiPost("caption_start", {}));
+    await refreshAll();
+  } catch (error) {
+    setMessage(`重试识别失败：${error.message || error}`);
+  } finally {
+    els.retryCaptionButton.disabled = false;
+  }
+});
 els.openUploadButton.addEventListener("click", openUploadDialogWithProviderCheck);
 els.libraryManageButton.addEventListener("click", scrollToLibraryScopeSwitch);
 els.manualLibraryScopeButton.addEventListener("click", () =>
@@ -5805,6 +5831,10 @@ els.exportOverlay.addEventListener("click", (event) => {
   }
 });
 els.uploadButton.addEventListener("click", uploadImages);
+els.uploadInput.addEventListener("change", () => {
+  const count = els.uploadInput.files.length;
+  els.uploadMessage.textContent = count ? `已选择 ${count} 张，点击“上传图片”保存到手动图库。` : "";
+});
 els.uploadCloseButton.addEventListener("click", closeUploadDialog);
 els.captionProviderInput.addEventListener("change", () => {
   renderCaptionProviderWarning(els.captionProviderInput.value);

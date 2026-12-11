@@ -9,7 +9,7 @@ import tempfile
 from collections import OrderedDict
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
@@ -20,10 +20,13 @@ def decode_upload(encoded):
     data = base64.b64decode(encoded, validate=True)
     if not data or len(data) > MAX_UPLOAD_BYTES:
         raise ValueError('图片为空或超过 20MB')
-    with Image.open(io.BytesIO(data)) as source:
-        if source.width * source.height > 40_000_000:
-            raise ValueError('图片超过 4000 万像素，请先缩小后上传')
-        source.verify()
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            if source.width * source.height > 40_000_000:
+                raise ValueError('图片超过 4000 万像素，请先缩小后上传')
+            source.verify()
+    except UnidentifiedImageError as exc:
+        raise ValueError('无法读取图片，请检查原文件能否打开以及图片格式') from exc
     return data
 
 
